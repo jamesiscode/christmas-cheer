@@ -1,0 +1,1399 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  LayoutGrid,
+  Maximize2,
+  Minimize2,
+  Plus,
+  Presentation,
+  RotateCcw,
+  RotateCw,
+  School,
+  Shuffle,
+  SkipForward,
+  Sparkles,
+  Star,
+  Volume2,
+  VolumeX,
+  Wand2,
+} from 'lucide-react';
+import { ChristmasMagicBurst, ChristmasMagicLayer } from './components/ChristmasMagicLayer';
+import { SlideNavigatorModal } from './components/SlideNavigatorModal';
+import { SlidesDeck } from './components/SlidesDeck';
+import { TeacherDrawer } from './components/TeacherDrawer';
+import {
+  clonePostcardPreset,
+  DEFAULT_POSTCARD_PRESET,
+  DEFAULT_SCHOOL_NAME,
+  SLIDE_PIP_MAP,
+  STORAGE_POSTCARD_KEY,
+  STORAGE_SCHOOL_KEY,
+  STORAGE_TEXT_KEY,
+  TEACHER_NOTES,
+} from './data/teacherNotes';
+import {
+  ConfettiPiece,
+  DrawerTab,
+  MagicMode,
+  PipSpotId,
+  PostcardConfig,
+  PostcardField,
+  PostcardSide,
+  SongId,
+} from './types/presentation';
+import { SoundFX } from './utils/soundFx';
+
+const TOTAL_SLIDES = TEACHER_NOTES.length; // 29
+
+function loadInitialSchool(): string {
+  try {
+    const val = localStorage.getItem(STORAGE_SCHOOL_KEY);
+    if (val && val.trim()) return val.trim();
+  } catch {
+    // Ignore storage access errors
+  }
+  return DEFAULT_SCHOOL_NAME;
+}
+
+function loadInitialOverrides(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(STORAGE_TEXT_KEY);
+    if (raw) return JSON.parse(raw) || {};
+  } catch {
+    // Ignore
+  }
+  return {};
+}
+
+function loadInitialPostcard(): PostcardConfig {
+  try {
+    const raw = localStorage.getItem(STORAGE_POSTCARD_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.fields)) {
+        return clonePostcardPreset(parsed);
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return clonePostcardPreset(DEFAULT_POSTCARD_PRESET);
+}
+
+export default function App() {
+  // Stage & UI state
+  const [stageScale, setStageScale] = useState(1);
+  const [currentSlide, setCurrentSlide] = useState(0);
+  const [deletedSlides, setDeletedSlides] = useState<Set<number>>(() => new Set());
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('guide');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Audio & lock controls
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [sfxEnabled, setSfxEnabled] = useState(true);
+  const [musicEnabled, setMusicEnabled] = useState(true);
+  const [pipLockEnabled, setPipLockEnabled] = useState(true);
+
+  // School & Live Text Customizations
+  const [schoolName, setSchoolName] = useState<string>(loadInitialSchool);
+  const [textOverrides, setTextOverrides] = useState<Record<string, string>>(loadInitialOverrides);
+  const [postcardConfig, setPostcardConfig] = useState<PostcardConfig>(loadInitialPostcard);
+
+  // Activity state
+  const [pipFound, setPipFound] = useState<Set<PipSpotId>>(() => new Set());
+  const [playingSong, setPlayingSong] = useState<SongId | null>(null);
+  const [activeLyricLine, setActiveLyricLine] = useState<number | null>(null);
+  const [storyCheckSolved, setStoryCheckSolved] = useState<{ 1: boolean; 2: boolean }>({ 1: false, 2: false });
+  const [actionRound, setActionRound] = useState(0);
+  const [usedActions, setUsedActions] = useState<number[]>([]);
+  const [actionActiveIdx, setActionActiveIdx] = useState<number | null>(null);
+  const [isSpinningAction, setIsSpinningAction] = useState(false);
+  const spinTimersRef = useRef<number[]>([]);
+  const [quiz1ClueStep, setQuiz1ClueStep] = useState(0);
+  const [reindeerOrder, setReindeerOrder] = useState<number[]>([]);
+  const [oddSolved, setOddSolved] = useState(false);
+  const [patternSolved, setPatternSolved] = useState(false);
+  const [finaleOpened, setFinaleOpened] = useState(false);
+
+  // Postcard workshop state
+  const [postcardSide, setPostcardSide] = useState<PostcardSide>('back');
+  const [timerSeconds, setTimerSeconds] = useState(420);
+  const [timerRunning, setTimerRunning] = useState(false);
+
+  // Toast, confetti & Christmas Magic burst
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const [confetti, setConfetti] = useState<ConfettiPiece[]>([]);
+  const confettiCounterRef = useRef(0);
+  const [magicBurst, setMagicBurst] = useState<ChristmasMagicBurst | null>(null);
+  const magicCounterRef = useRef(0);
+  const magicTimerRef = useRef<number | null>(null);
+
+  const clearSpinTimers = useCallback(() => {
+    spinTimersRef.current.forEach((id) => window.clearTimeout(id));
+    spinTimersRef.current = [];
+  }, []);
+
+  // Sync audio preferences to SoundFX singleton
+  useEffect(() => {
+    SoundFX.soundEnabled = soundEnabled;
+    SoundFX.sfxEnabled = sfxEnabled;
+    SoundFX.musicEnabled = musicEnabled;
+    if (!soundEnabled || !musicEnabled) {
+      SoundFX.stopAllSongs();
+      setPlayingSong(null);
+      setActiveLyricLine(null);
+    }
+  }, [soundEnabled, sfxEnabled, musicEnabled]);
+
+  // Clean up audio & timers on unmount
+  useEffect(() => {
+    return () => {
+      SoundFX.stopAllSongs();
+      clearSpinTimers();
+      if (magicTimerRef.current) window.clearTimeout(magicTimerRef.current);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, [clearSpinTimers]);
+
+  // Scale 1280x720 stage crisply to viewport
+  useEffect(() => {
+    const updateScale = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const scale = Math.min((vw - 16) / 1280, (vh - 16 - 64) / 720, 1.35);
+      setStageScale(Math.max(0.25, scale));
+    };
+    updateScale();
+    window.addEventListener('resize', updateScale);
+    return () => window.removeEventListener('resize', updateScale);
+  }, []);
+
+  // Fullscreen sync
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMsg(null);
+    }, 2800);
+  }, []);
+
+  const launchConfetti = useCallback((count = 28) => {
+    const colors = ['#D62828', '#165B33', '#F59E0B', '#3B82F6', '#EC4899', '#FEF08A'];
+    const shapes: ConfettiPiece['shape'][] = ['rect', 'circle', 'star', 'glyph'];
+    const glyphs = ['★', '❄', '✦', '♪'];
+    const batch: ConfettiPiece[] = Array.from({ length: count }, (_, i) => {
+      const shape = shapes[(i + confettiCounterRef.current) % shapes.length];
+      return {
+        id: ++confettiCounterRef.current,
+        left: (i * 97 + Math.floor(Math.random() * 23)) % 100,
+        width: shape === 'glyph' ? 18 : 8 + (i % 7),
+        height: shape === 'glyph' ? 18 : 8 + ((i * 3) % 9),
+        color: colors[i % colors.length],
+        delay: (i % 7) * 0.05,
+        duration: 1.8 + (i % 5) * 0.22,
+        shape,
+        glyph: shape === 'glyph' ? glyphs[i % glyphs.length] : undefined,
+      };
+    });
+    setConfetti((prev) => [...prev, ...batch]);
+    window.setTimeout(() => {
+      const ids = new Set(batch.map((b) => b.id));
+      setConfetti((prev) => prev.filter((p) => !ids.has(p.id)));
+    }, 3100);
+  }, []);
+
+  const triggerChristmasMagic = useCallback(
+    (
+      mode: MagicMode = 'full',
+      toastText?: string,
+      options?: { confettiCount?: number; skipSound?: boolean },
+    ) => {
+      if (!options?.skipSound) {
+        SoundFX.playMagicBurst(mode);
+      }
+      const count = options?.confettiCount ?? (mode === 'full' ? 42 : 20);
+      launchConfetti(count);
+      setMagicBurst({ id: ++magicCounterRef.current, mode });
+      if (magicTimerRef.current) window.clearTimeout(magicTimerRef.current);
+      magicTimerRef.current = window.setTimeout(() => {
+        setMagicBurst(null);
+      }, 3900);
+      if (toastText) {
+        showToast(toastText);
+      } else if (mode === 'full') {
+        showToast('✨ Merry Christmas Magic! 🦌🎅🍪');
+      }
+    },
+    [launchConfetti, showToast],
+  );
+
+  // 7-Minute Craft Timer interval
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = window.setInterval(() => {
+      setTimerSeconds((prev) => {
+        if (prev <= 1) {
+          setTimerRunning(false);
+          SoundFX.playFanfare();
+          showToast('⏰ Craft time is up! Well done, everyone!');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timerRunning, showToast]);
+
+  const stopSongPlayback = useCallback(() => {
+    SoundFX.stopAllSongs();
+    setPlayingSong(null);
+    setActiveLyricLine(null);
+  }, []);
+
+  const handlePlaySong = useCallback(
+    (songId: SongId) => {
+      if (!soundEnabled || !musicEnabled) {
+        showToast('🔇 Unmute sound & music to play the melody!');
+        return;
+      }
+      setPlayingSong(songId);
+      setActiveLyricLine(1);
+      SoundFX.playSong(songId, (line) => {
+        setActiveLyricLine(line);
+        if (line === null) {
+          setPlayingSong(null);
+        }
+      });
+    },
+    [soundEnabled, musicEnabled, showToast],
+  );
+
+  // Navigate to a slide safely skipping deleted slides
+  const goToSlide = useCallback(
+    (targetIdx: number, direction: 1 | -1 = 1) => {
+      stopSongPlayback();
+      let idx = Math.max(0, Math.min(TOTAL_SLIDES - 1, targetIdx));
+      if (deletedSlides.has(idx)) {
+        let probe = idx;
+        while (probe >= 0 && probe < TOTAL_SLIDES && deletedSlides.has(probe)) {
+          probe += direction;
+        }
+        if (probe < 0 || probe >= TOTAL_SLIDES) {
+          // Search the opposite direction so we always land on an active slide
+          probe = idx;
+          while (probe >= 0 && probe < TOTAL_SLIDES && deletedSlides.has(probe)) {
+            probe -= direction;
+          }
+        }
+        if (probe >= 0 && probe < TOTAL_SLIDES) idx = probe;
+      }
+
+      // Auto-pause Craft Timer when leaving Slide 26 (index 25)!
+      if (currentSlide === 25 && idx !== 25 && timerRunning) {
+        setTimerRunning(false);
+        showToast('Craft timer auto-paused ⏸️');
+      }
+
+      // Cancel active spin if navigating away from Slide 16
+      if (currentSlide === 15 && idx !== 15) {
+        clearSpinTimers();
+        setIsSpinningAction(false);
+      }
+
+      // Reset transient Slide 16 round state when entering Slide 16 fresh
+      if (idx === 15 && currentSlide !== 15) {
+        clearSpinTimers();
+        setIsSpinningAction(false);
+        setActionRound(0);
+        setUsedActions([]);
+        setActionActiveIdx(null);
+      }
+
+      // Default to back side when entering Postcard Workshop
+      if (idx === 25 && currentSlide !== 25) {
+        setPostcardSide('back');
+      }
+
+      if (idx !== currentSlide) {
+        SoundFX.playSlideTransition(idx);
+      }
+      setCurrentSlide(idx);
+    },
+    [clearSpinTimers, currentSlide, deletedSlides, showToast, stopSongPlayback, timerRunning],
+  );
+
+  // Auto-reveal Pip on Slide 28 when all 5 Pips have been found
+  useEffect(() => {
+    if (currentSlide === 27 && pipFound.size >= 5 && !finaleOpened) {
+      setFinaleOpened(true);
+      triggerChristmasMagic(
+        'elves',
+        '🎉 HOORAY! All 5 Pips found — Pip is big again!',
+        { confettiCount: 40 },
+      );
+    }
+  }, [currentSlide, finaleOpened, pipFound.size, triggerChristmasMagic]);
+
+  // Smart Activity Handlers
+  const handlePipFound = useCallback(
+    (spotId: PipSpotId) => {
+      const isNew = !pipFound.has(spotId);
+      const next = new Set(pipFound);
+      next.add(spotId);
+      setPipFound(next);
+
+      if (isNew && next.size >= 5) {
+        SoundFX.playFinalPipMagic();
+        triggerChristmasMagic('sleigh', `⭐ ALL 5 PIPS FOUND! Watch Santa fly! (5/5 🌟) 🧝‍♂️`, {
+          confettiCount: 38,
+          skipSound: true,
+        });
+      } else {
+        SoundFX.playPipSparkle();
+        const spotModes: MagicMode[] = ['baubles', 'gingerbread', 'candycanes', 'trees'];
+        const mode = spotModes[(spotId - 1) % spotModes.length];
+        triggerChristmasMagic(
+          mode,
+          isNew
+            ? `⭐ YOU FOUND PIP! (${next.size}/5 Gold Stars!) 🧝‍♂️`
+            : `Hi Pip! Spot #${spotId} already collected! (${next.size}/5 ⭐)`,
+          { confettiCount: isNew ? 24 : 12, skipSound: true },
+        );
+      }
+    },
+    [pipFound, triggerChristmasMagic],
+  );
+
+  const handleAnswerStoryCheck = useCallback(
+    (qNum: 1 | 2, isCorrect: boolean) => {
+      if (isCorrect) {
+        setStoryCheckSolved((prev) => ({ ...prev, [qNum]: true }));
+        SoundFX.playSuccess();
+        triggerChristmasMagic(qNum === 1 ? 'baubles' : 'trees', undefined, {
+          confettiCount: 18,
+          skipSound: true,
+        });
+      } else {
+        SoundFX.playTryAgain();
+      }
+    },
+    [triggerChristmasMagic],
+  );
+
+  const handleSpinAction = useCallback(() => {
+    if (isSpinningAction) return;
+    if (actionRound >= 5) {
+      showToast('🎉 All 5 actions done! Press Next to continue!');
+      return;
+    }
+    const pool = [0, 1, 2, 3, 4].filter((i) => !usedActions.includes(i));
+    const targetIdx = pool[Math.floor(Math.random() * pool.length)];
+    const startIdx = actionActiveIdx !== null ? actionActiveIdx : 0;
+    const offset = (targetIdx - startIdx + 5) % 5;
+    const totalSteps = 10 + (offset === 0 ? 5 : offset);
+
+    clearSpinTimers();
+    setIsSpinningAction(true);
+
+    let elapsed = 0;
+    for (let step = 1; step <= totalSteps; step++) {
+      const delay = Math.round(62 + Math.pow(step / totalSteps, 1.85) * 235);
+      elapsed += delay;
+      const isFinal = step === totalSteps;
+      const cardIdx = (startIdx + step) % 5;
+
+      const timerId = window.setTimeout(() => {
+        setActionActiveIdx(cardIdx);
+        if (!isFinal) {
+          SoundFX.playSpinTick(step);
+        } else {
+          setUsedActions((prev) => [...prev, targetIdx]);
+          setActionRound((r) => r + 1);
+          setIsSpinningAction(false);
+          SoundFX.playSpinLand();
+        }
+      }, elapsed);
+
+      spinTimersRef.current.push(timerId);
+    }
+  }, [
+    actionActiveIdx,
+    actionRound,
+    clearSpinTimers,
+    isSpinningAction,
+    showToast,
+    usedActions,
+  ]);
+
+  const handleSelectAction = useCallback(
+    (idx: number) => {
+      if (isSpinningAction) return;
+      setActionActiveIdx(idx);
+      SoundFX.playSpinLand();
+    },
+    [isSpinningAction],
+  );
+
+  const handleRevealNextClue = useCallback(() => {
+    if (quiz1ClueStep < 3) {
+      const nextStep = quiz1ClueStep + 1;
+      setQuiz1ClueStep(nextStep);
+      SoundFX.playClueReveal(nextStep);
+    } else {
+      goToSlide(18, 1);
+      SoundFX.playSantaHoHoHo();
+      triggerChristmasMagic('sleigh', '🎅 It’s SANTA CLAUS!', {
+        confettiCount: 28,
+        skipSound: true,
+      });
+    }
+  }, [goToSlide, quiz1ClueStep, triggerChristmasMagic]);
+
+  const handleRevealReindeerSlot = useCallback(
+    (num: number) => {
+      if (reindeerOrder.includes(num)) return;
+      const next = [...reindeerOrder, num];
+      setReindeerOrder(next);
+      SoundFX.playReindeerCount(next.length);
+      if (next.length === 5) {
+        showToast('🎉 5 Reindeer Counted! High Five! ✋');
+      }
+    },
+    [reindeerOrder, showToast],
+  );
+
+  const handleAddNextReindeer = useCallback(() => {
+    for (let num = 1; num <= 5; num++) {
+      if (!reindeerOrder.includes(num)) {
+        handleRevealReindeerSlot(num);
+        return;
+      }
+    }
+  }, [handleRevealReindeerSlot, reindeerOrder]);
+
+  const handleResetReindeer = useCallback(() => {
+    setReindeerOrder([]);
+    SoundFX.playClick();
+    showToast('Reindeer count reset!');
+  }, [showToast]);
+
+  const handleCheckOddOneOut = useCallback(
+    (isCorrect: boolean) => {
+      if (isCorrect) {
+        setOddSolved(true);
+        triggerChristmasMagic('snowmen', undefined, { confettiCount: 24 });
+      } else {
+        SoundFX.playTryAgain();
+      }
+    },
+    [triggerChristmasMagic],
+  );
+
+  const handleCheckPattern = useCallback(
+    (isCorrect: boolean) => {
+      if (isCorrect) {
+        setPatternSolved(true);
+        triggerChristmasMagic('trees', undefined, { confettiCount: 24 });
+      } else {
+        SoundFX.playTryAgain();
+      }
+    },
+    [triggerChristmasMagic],
+  );
+
+  const handleOpenFinaleGift = useCallback(() => {
+    if (finaleOpened) return;
+    if (pipLockEnabled && pipFound.size < 5) {
+      showToast(`🔍 Find all 5 Pips first! (${pipFound.size}/5 ⭐)`);
+      SoundFX.playTryAgain();
+      return;
+    }
+    setFinaleOpened(true);
+    triggerChristmasMagic('elves', '🎉 HOORAY! Pip is big again!', {
+      confettiCount: 40,
+    });
+  }, [finaleOpened, pipFound.size, pipLockEnabled, showToast, triggerChristmasMagic]);
+
+  const savePostcardConfig = useCallback((cfg: PostcardConfig) => {
+    try {
+      localStorage.setItem(STORAGE_POSTCARD_KEY, JSON.stringify(cfg));
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  // Complete Reset for Next Group (Fixed & thorough!)
+  const handleResetAllActivities = useCallback(() => {
+    stopSongPlayback();
+    clearSpinTimers();
+    setIsSpinningAction(false);
+    setPipFound(new Set());
+    setStoryCheckSolved({ 1: false, 2: false });
+    setActionRound(0);
+    setUsedActions([]);
+    setActionActiveIdx(null);
+    setQuiz1ClueStep(0);
+    setReindeerOrder([]);
+    setOddSolved(false);
+    setPatternSolved(false);
+    setFinaleOpened(false);
+    setPostcardSide('back');
+    setTimerRunning(false);
+    setTimerSeconds(420);
+    setDeletedSlides(new Set());
+    if (magicTimerRef.current) window.clearTimeout(magicTimerRef.current);
+    setMagicBurst(null);
+    // Clear typed message/to/from text while keeping custom postcard background & positions
+    setPostcardConfig((prev) => {
+      const next = {
+        ...prev,
+        fields: prev.fields.map((f) => ({ ...f, text: '' })),
+      };
+      savePostcardConfig(next);
+      return next;
+    });
+    SoundFX.playClick();
+    setCurrentSlide(0);
+    showToast('✅ All games, Pip Hunt & postcard reset for the next group!');
+  }, [clearSpinTimers, savePostcardConfig, showToast, stopSongPlayback]);
+
+  // Smart Presenter Clicker Forward Action
+  const nextSlide = useCallback(() => {
+    if (document.activeElement instanceof HTMLButtonElement) {
+      document.activeElement.blur();
+    }
+
+    // Pip Lock check on slides with hidden Pip (4, 12, 17, 23, 27)
+    const pipId = SLIDE_PIP_MAP[currentSlide];
+    if (pipLockEnabled && pipId && !pipFound.has(pipId)) {
+      showToast('🕵️ Find Pip first! (Teacher: turn off Pip Lock in Edit tab to skip)');
+      SoundFX.playTryAgain();
+      return;
+    }
+
+    if (currentSlide === 13) {
+      if (!storyCheckSolved[1]) {
+        handleAnswerStoryCheck(1, true);
+        return;
+      }
+      if (!storyCheckSolved[2]) {
+        handleAnswerStoryCheck(2, true);
+        return;
+      }
+    }
+    if (currentSlide === 15 && actionRound < 5) {
+      handleSpinAction();
+      return;
+    }
+    if (currentSlide === 17) {
+      handleRevealNextClue();
+      return;
+    }
+    if (currentSlide === 19 && reindeerOrder.length < 5) {
+      handleAddNextReindeer();
+      return;
+    }
+    if (currentSlide === 20 && !oddSolved) {
+      handleCheckOddOneOut(true);
+      return;
+    }
+    if (currentSlide === 21 && !patternSolved) {
+      handleCheckPattern(true);
+      return;
+    }
+    if (currentSlide === 27 && !finaleOpened) {
+      handleOpenFinaleGift();
+      return;
+    }
+
+    SoundFX.playClick();
+    if (currentSlide >= TOTAL_SLIDES - 1) {
+      handleResetAllActivities();
+    } else {
+      goToSlide(currentSlide + 1, 1);
+    }
+  }, [
+    actionRound,
+    currentSlide,
+    finaleOpened,
+    goToSlide,
+    handleAddNextReindeer,
+    handleAnswerStoryCheck,
+    handleCheckOddOneOut,
+    handleCheckPattern,
+    handleOpenFinaleGift,
+    handleResetAllActivities,
+    handleRevealNextClue,
+    handleSpinAction,
+    oddSolved,
+    patternSolved,
+    pipFound,
+    pipLockEnabled,
+    reindeerOrder.length,
+    showToast,
+    storyCheckSolved,
+  ]);
+
+  // Bypass current slide's action and advance directly to the next slide
+  const skipSlideAction = useCallback(() => {
+    if (document.activeElement instanceof HTMLButtonElement) {
+      document.activeElement.blur();
+    }
+    SoundFX.playClick();
+    if (currentSlide >= TOTAL_SLIDES - 1) {
+      handleResetAllActivities();
+    } else {
+      goToSlide(currentSlide + 1, 1);
+    }
+  }, [currentSlide, goToSlide, handleResetAllActivities]);
+
+  // Smart Presenter Clicker Back Action
+  const prevSlide = useCallback(() => {
+    if (document.activeElement instanceof HTMLButtonElement) {
+      document.activeElement.blur();
+    }
+    if (currentSlide === 17 && quiz1ClueStep > 0) {
+      setQuiz1ClueStep((s) => Math.max(0, s - 1));
+      SoundFX.playClick();
+      return;
+    }
+    if (currentSlide === 19 && reindeerOrder.length > 0) {
+      setReindeerOrder((prev) => prev.slice(0, -1));
+      SoundFX.playClick();
+      return;
+    }
+    SoundFX.playClick();
+    if (currentSlide > 0) {
+      goToSlide(currentSlide - 1, -1);
+    }
+  }, [currentSlide, goToSlide, quiz1ClueStep, reindeerOrder.length]);
+
+  const handleUpdatePostcardText = useCallback(
+    (id: PostcardField['id'], text: string) => {
+      setPostcardConfig((prev) => {
+        const next: PostcardConfig = {
+          ...prev,
+          fields: prev.fields.map((f) => (f.id === id ? { ...f, text } : f)),
+        };
+        savePostcardConfig(next);
+        return next;
+      });
+    },
+    [savePostcardConfig],
+  );
+
+  const handleUpdatePostcardPos = useCallback(
+    (id: PostcardField['id'], x: number, y: number) => {
+      setPostcardConfig((prev) => {
+        const next: PostcardConfig = {
+          ...prev,
+          fields: prev.fields.map((f) => (f.id === id ? { ...f, x, y } : f)),
+        };
+        savePostcardConfig(next);
+        return next;
+      });
+    },
+    [savePostcardConfig],
+  );
+
+  const handleClearPostcardFields = useCallback(() => {
+    setPostcardConfig((prev) => {
+      const next: PostcardConfig = {
+        ...prev,
+        fields: prev.fields.map((f) => ({ ...f, text: '' })),
+      };
+      savePostcardConfig(next);
+      return next;
+    });
+  }, [savePostcardConfig]);
+
+  const handleUploadPostcardImage = useCallback(
+    (file: File) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setPostcardConfig((prev) => {
+            const next = { ...prev, imageUrl: reader.result as string };
+            savePostcardConfig(next);
+            return next;
+          });
+          setPostcardSide('back');
+          showToast('🖼️ Custom postcard image uploaded & saved!');
+        }
+      };
+      reader.readAsDataURL(file);
+    },
+    [savePostcardConfig, showToast],
+  );
+
+  const handleResetCustomPostcard = useCallback(() => {
+    const fresh = clonePostcardPreset(DEFAULT_POSTCARD_PRESET);
+    setPostcardConfig(fresh);
+    savePostcardConfig(fresh);
+    showToast('Postcard layout & image reset to default!');
+  }, [savePostcardConfig, showToast]);
+
+  const handleCopyPostcardPreset = useCallback(() => {
+    const exportObj = {
+      imageUrl: postcardConfig.imageUrl.startsWith('data:')
+        ? 'CUSTOM_UPLOADED_IMAGE'
+        : postcardConfig.imageUrl,
+      showGuides: postcardConfig.showGuides,
+      fields: postcardConfig.fields,
+    };
+    const snippet = JSON.stringify(exportObj, null, 2);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard
+        .writeText(snippet)
+        .then(() => showToast('📋 Copied postcard preset JSON to clipboard!'))
+        .catch(() => showToast('Preset ready! Use Export Lesson Customizations to save.'));
+    } else {
+      showToast('Use Export Lesson Customizations in the Guide tab to save!');
+    }
+  }, [postcardConfig, showToast]);
+
+  // Text Overrides & School Name
+  const handleUpdateSchoolName = useCallback((val: string) => {
+    setSchoolName(val);
+    const clean = val.trim() || DEFAULT_SCHOOL_NAME;
+    try {
+      localStorage.setItem(STORAGE_SCHOOL_KEY, clean);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const handleUpdateSlideText = useCallback((key: string, val: string) => {
+    setTextOverrides((prev) => {
+      const next = { ...prev, [key]: val };
+      try {
+        localStorage.setItem(STORAGE_TEXT_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleResetCurrentSlideText = useCallback(() => {
+    const prefix = `${currentSlide}_`;
+    setTextOverrides((prev) => {
+      const next = { ...prev };
+      Object.keys(next).forEach((k) => {
+        if (k.startsWith(prefix)) delete next[k];
+      });
+      try {
+        localStorage.setItem(STORAGE_TEXT_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+    showToast(`Reset text on Slide ${currentSlide + 1}!`);
+  }, [currentSlide, showToast]);
+
+  const handleResetAllCustomText = useCallback(() => {
+    setTextOverrides({});
+    try {
+      localStorage.removeItem(STORAGE_TEXT_KEY);
+    } catch {
+      // Ignore
+    }
+    showToast('Restored all default slide text!');
+  }, [showToast]);
+
+  // Slide Skip / Restore
+  const handleDeleteCurrentSlide = useCallback(() => {
+    const activeSlides = TOTAL_SLIDES - deletedSlides.size;
+    if (activeSlides <= 1) {
+      showToast('At least one slide must stay active!');
+      return;
+    }
+    const nextDeleted = new Set(deletedSlides);
+    nextDeleted.add(currentSlide);
+    setDeletedSlides(nextDeleted);
+    showToast(`🗑️ Slide ${currentSlide + 1} skipped from lesson flow`);
+
+    let nextIdx = currentSlide + 1;
+    while (nextIdx < TOTAL_SLIDES && nextDeleted.has(nextIdx)) nextIdx++;
+    if (nextIdx < TOTAL_SLIDES) {
+      setCurrentSlide(nextIdx);
+      return;
+    }
+    let prevIdx = currentSlide - 1;
+    while (prevIdx >= 0 && nextDeleted.has(prevIdx)) prevIdx--;
+    if (prevIdx >= 0) setCurrentSlide(prevIdx);
+  }, [currentSlide, deletedSlides, showToast]);
+
+  const handleRestoreDeletedSlides = useCallback(() => {
+    setDeletedSlides(new Set());
+    showToast('♻️ All skipped slides restored');
+  }, [showToast]);
+
+  const handleDownloadBackup = useCallback(() => {
+    try {
+      const backup = {
+        schoolName: schoolName.trim() || DEFAULT_SCHOOL_NAME,
+        textOverrides,
+        postcardConfig,
+        exportedAt: new Date().toISOString(),
+      };
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'merry_christmas_esl_backup.json';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      showToast('⬇️ Lesson customizations downloaded!');
+    } catch {
+      showToast('Export failed — please try again');
+    }
+  }, [postcardConfig, schoolName, showToast, textOverrides]);
+
+  const toggleFullscreen = useCallback(() => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {
+        showToast('Fullscreen unavailable in preview frame');
+      });
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, [showToast]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (isEditing) {
+        if (e.key === 'Escape' && notesOpen) setNotesOpen(false);
+        return;
+      }
+      if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+        e.preventDefault();
+        nextSlide();
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        prevSlide();
+      } else if (e.key.toLowerCase() === 'n') {
+        setNotesOpen((o) => !o);
+      } else if (e.key.toLowerCase() === 'm') {
+        setMenuOpen((o) => !o);
+      } else if (e.key.toLowerCase() === 'f') {
+        toggleFullscreen();
+      } else if (e.key === 'Escape') {
+        if (menuOpen) setMenuOpen(false);
+        if (notesOpen) setNotesOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [menuOpen, nextSlide, notesOpen, prevSlide, toggleFullscreen]);
+
+  // Touch swipe navigation
+  const touchStartX = useRef(0);
+  useEffect(() => {
+    const onTouchStart = (e: TouchEvent) => {
+      touchStartX.current = e.changedTouches[0]?.screenX ?? 0;
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      const delta = (e.changedTouches[0]?.screenX ?? 0) - touchStartX.current;
+      if (Math.abs(delta) > 75) {
+        if (delta < 0) nextSlide();
+        else prevSlide();
+      }
+    };
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchend', onTouchEnd);
+    };
+  }, [nextSlide, prevSlide]);
+
+  // Active slide numbering accounting for skipped slides
+  const activeSlidesList = useMemo(
+    () => Array.from({ length: TOTAL_SLIDES }, (_, i) => i).filter((i) => !deletedSlides.has(i)),
+    [deletedSlides],
+  );
+  const currentActivePos = Math.max(1, activeSlidesList.indexOf(currentSlide) + 1);
+  const activeTotal = Math.max(1, activeSlidesList.length);
+  const progressPct = (currentActivePos / activeTotal) * 100;
+  const isDarkSlide = Boolean(TEACHER_NOTES[currentSlide]?.dark);
+
+  // Smart Next Button Cue
+  const renderNextCue = () => {
+    if (currentSlide === TOTAL_SLIDES - 1) {
+      return (
+        <>
+          <span>Restart</span>
+          <RotateCw className="w-5 h-5" />
+        </>
+      );
+    }
+    if (currentSlide === 13) {
+      if (!storyCheckSolved[1]) {
+        return (
+          <>
+            <span>Reveal Q1</span>
+            <Wand2 className="w-5 h-5" />
+          </>
+        );
+      }
+      if (!storyCheckSolved[2]) {
+        return (
+          <>
+            <span>Reveal Q2</span>
+            <Wand2 className="w-5 h-5" />
+          </>
+        );
+      }
+    }
+    if (currentSlide === 15 && actionRound < 5) {
+      return (
+        <>
+          <Shuffle className="w-5 h-5" />
+          <span>Spin</span>
+        </>
+      );
+    }
+    if (currentSlide === 17) {
+      if (quiz1ClueStep < 3) {
+        return (
+          <>
+            <span>Clue {quiz1ClueStep + 1}</span>
+            <Eye className="w-5 h-5" />
+          </>
+        );
+      }
+      return (
+        <>
+          <span>Reveal!</span>
+          <Wand2 className="w-5 h-5" />
+        </>
+      );
+    }
+    if (currentSlide === 19 && reindeerOrder.length < 5) {
+      return (
+        <>
+          <span>Reindeer {reindeerOrder.length + 1}</span>
+          <Plus className="w-5 h-5" />
+        </>
+      );
+    }
+    if (currentSlide === 20 && !oddSolved) {
+      return (
+        <>
+          <span>Reveal Answer</span>
+          <Eye className="w-5 h-5" />
+        </>
+      );
+    }
+    if (currentSlide === 21 && !patternSolved) {
+      return (
+        <>
+          <span>Reveal Answer</span>
+          <Eye className="w-5 h-5" />
+        </>
+      );
+    }
+    if (currentSlide === 27 && !finaleOpened) {
+      return (
+        <>
+          <span>Make Pip Big!</span>
+          <Wand2 className="w-5 h-5" />
+        </>
+      );
+    }
+    return (
+      <>
+        <span>Next</span>
+        <ChevronRight className="w-5 h-5" />
+      </>
+    );
+  };
+
+  const displaySchoolName = schoolName.trim() || DEFAULT_SCHOOL_NAME;
+
+  return (
+    <div id="stage-viewport">
+      <div
+        id="stage-scaler"
+        className={isDarkSlide ? 'dark-hud' : ''}
+        style={{ transform: `scale(${stageScale})` }}
+      >
+        {/* TOP HUD */}
+        <header
+          id="top-hud"
+          className="absolute top-3 left-0 right-0 h-[38px] z-30 flex items-center justify-between px-7 pointer-events-none"
+        >
+          <div className="flex items-center gap-2 pointer-events-auto">
+            <button
+              type="button"
+              onClick={() => setMenuOpen(true)}
+              className="hud-chip btn-festive px-3 py-1.5 rounded-full text-xs font-extrabold flex items-center gap-2 shadow-sm"
+              title="Slide Navigator (M)"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>
+                {currentActivePos} / {activeTotal}
+              </span>
+            </button>
+            <div className="hud-chip px-3 py-1.5 rounded-full text-xs font-extrabold hidden sm:flex items-center gap-1.5 shadow-sm">
+              <School className="w-3.5 h-3.5 text-[#D62828]" />
+              <span>{displaySchoolName}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 pointer-events-auto">
+            {/* Pip Hunt HUD jumping cleanly to Slide 28 Finale (index 27) */}
+            <button
+              type="button"
+              onClick={() => goToSlide(27, 1)}
+              className="hud-chip btn-festive px-3 py-1.5 rounded-full text-xs font-extrabold flex items-center gap-2 shadow-sm"
+              title="Pip Mystery Progress (Jump to Finale)"
+            >
+              <span className="flex items-center gap-1">
+                <Sparkles className="w-3.5 h-3.5 text-[#D62828]" />
+                Pip Hunt:
+              </span>
+              <span className="flex items-center gap-0.5 text-amber-400">
+                {[1, 2, 3, 4, 5].map((i) => (
+                  <Star
+                    key={i}
+                    className={`w-3.5 h-3.5 ${
+                      i <= pipFound.size ? 'fill-amber-400 text-amber-400' : 'text-amber-300'
+                    }`}
+                  />
+                ))}
+              </span>
+              <span className="font-display font-bold">{pipFound.size}/5</span>
+            </button>
+
+            {/* Quick Reset Button */}
+            <button
+              type="button"
+              onClick={handleResetAllActivities}
+              className="hud-chip btn-festive px-3 py-1.5 rounded-full text-xs font-extrabold flex items-center gap-1.5 shadow-sm"
+              title="Reset Games, Timer & Pip Hunt"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[#D62828]" />
+              <span>Reset</span>
+            </button>
+
+            {/* Sound Mute Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                setSoundEnabled((prev) => {
+                  const next = !prev;
+                  showToast(next ? 'Sound On! 🔊' : 'Sound Muted 🔇');
+                  return next;
+                });
+              }}
+              className="hud-chip btn-festive w-9 h-9 rounded-full flex items-center justify-center shadow-sm"
+              title="Mute / Unmute Sound"
+              aria-label="Toggle Sound"
+            >
+              {soundEnabled ? (
+                <Volume2 className="w-4 h-4" />
+              ) : (
+                <VolumeX className="w-4 h-4 text-red-500" />
+              )}
+            </button>
+
+            {/* Teacher Guide Toggle */}
+            <button
+              type="button"
+              onClick={() => setNotesOpen((o) => !o)}
+              className="hud-chip btn-festive px-3 py-1.5 rounded-full text-xs font-extrabold flex items-center gap-1.5 shadow-sm"
+              title="Teacher & HK EDB Guide (N)"
+            >
+              <Presentation className="w-3.5 h-3.5 text-[#D97706]" />
+              <span>Teacher Guide</span>
+            </button>
+
+            {/* Fullscreen Toggle */}
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="hud-chip btn-festive w-9 h-9 rounded-full flex items-center justify-center shadow-sm"
+              title="Fullscreen (F)"
+              aria-label="Toggle Fullscreen"
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+          </div>
+        </header>
+
+        {/* TOAST PILL */}
+        <div
+          className={`absolute top-14 left-1/2 -translate-x-1/2 bg-[#1C2A22] text-[#FEF3C7] px-5 py-2.5 rounded-full font-display text-lg font-semibold shadow-xl z-60 pointer-events-none whitespace-nowrap max-w-[92%] overflow-hidden text-ellipsis transition-all duration-200 ${
+            toastMsg ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-4'
+          }`}
+        >
+          {toastMsg || ''}
+        </div>
+
+        {/* CONFETTI LAYER */}
+        <div className="absolute inset-0 pointer-events-none overflow-hidden z-45">
+          {confetti.map((bit) =>
+            bit.shape === 'glyph' ? (
+              <div
+                key={bit.id}
+                className="confetti-bit font-display font-bold flex items-center justify-center leading-none"
+                style={{
+                  left: `${bit.left}%`,
+                  fontSize: `${bit.width}px`,
+                  color: bit.color,
+                  animationDelay: `${bit.delay}s`,
+                  animationDuration: `${bit.duration}s`,
+                  textShadow: '0 1px 2px rgba(0,0,0,0.2)',
+                }}
+              >
+                {bit.glyph}
+              </div>
+            ) : (
+              <div
+                key={bit.id}
+                className="confetti-bit"
+                style={{
+                  left: `${bit.left}%`,
+                  width: `${bit.width}px`,
+                  height: `${bit.height}px`,
+                  background: bit.color,
+                  borderRadius: bit.shape === 'circle' ? '9999px' : '3px',
+                  clipPath:
+                    bit.shape === 'star'
+                      ? 'polygon(50% 0%, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%)'
+                      : undefined,
+                  animationDelay: `${bit.delay}s`,
+                  animationDuration: `${bit.duration}s`,
+                }}
+              />
+            ),
+          )}
+        </div>
+
+        {/* CHRISTMAS MAGIC OVERLAY LAYER */}
+        <ChristmasMagicLayer burst={magicBurst} />
+
+        {/* ACTIVE SLIDE */}
+        <main className="w-full h-full relative">
+          <SlidesDeck
+            currentSlide={currentSlide}
+            schoolName={displaySchoolName}
+            textOverrides={textOverrides}
+            pipFound={pipFound}
+            pipLockEnabled={pipLockEnabled}
+            playingSong={playingSong}
+            activeLyricLine={activeLyricLine}
+            storyCheckSolved={storyCheckSolved}
+            actionActiveIdx={actionActiveIdx}
+            usedActions={usedActions}
+            isSpinningAction={isSpinningAction}
+            quiz1ClueStep={quiz1ClueStep}
+            reindeerOrder={reindeerOrder}
+            oddSolved={oddSolved}
+            patternSolved={patternSolved}
+            finaleOpened={finaleOpened}
+            postcardSide={postcardSide}
+            postcardConfig={postcardConfig}
+            canRepositionPostcard={notesOpen && drawerTab === 'editor'}
+            timerSeconds={timerSeconds}
+            timerRunning={timerRunning}
+            onNextSlide={nextSlide}
+            onPipFound={handlePipFound}
+            onPlaySong={handlePlaySong}
+            onStopSong={stopSongPlayback}
+            onAnswerStoryCheck={handleAnswerStoryCheck}
+            onSpinAction={handleSpinAction}
+            onSelectAction={handleSelectAction}
+            onRevealNextClue={handleRevealNextClue}
+            onRevealReindeerSlot={handleRevealReindeerSlot}
+            onAddNextReindeer={handleAddNextReindeer}
+            onResetReindeer={handleResetReindeer}
+            onCheckOddOneOut={(ok) => handleCheckOddOneOut(ok)}
+            onCheckPattern={(ok) => handleCheckPattern(ok)}
+            onOpenFinaleGift={handleOpenFinaleGift}
+            onFlipPostcard={() => {
+              setPostcardSide((s) => (s === 'back' ? 'front' : 'back'));
+              SoundFX.playClick();
+            }}
+            onToggleTimer={() => {
+              if (timerRunning) {
+                setTimerRunning(false);
+                showToast('Craft timer paused ⏸️');
+              } else {
+                if (timerSeconds <= 0) setTimerSeconds(420);
+                setTimerRunning(true);
+                showToast('Craft timer started ⏱️');
+              }
+            }}
+            onResetTimer={() => {
+              setTimerRunning(false);
+              setTimerSeconds(420);
+              SoundFX.playClick();
+              showToast('Craft timer reset to 07:00');
+            }}
+            onAdjustTimer={(delta) => {
+              SoundFX.playClick();
+              setTimerSeconds((prev) => {
+                const next = Math.max(0, Math.min(3600, prev + delta));
+                if (next === 0) setTimerRunning(false);
+                return next;
+              });
+            }}
+            onUpdatePostcardText={handleUpdatePostcardText}
+            onUpdatePostcardPos={handleUpdatePostcardPos}
+            onClearPostcardFields={handleClearPostcardFields}
+            onCelebration={launchConfetti}
+            onChristmasMagic={triggerChristmasMagic}
+            onToast={showToast}
+            onPlaySound={(type) => {
+              if (type === 'click') SoundFX.playClick();
+              else if (type === 'success') SoundFX.playSuccess();
+              else if (type === 'sparkle') SoundFX.playPipSparkle();
+              else if (type === 'fanfare') SoundFX.playFanfare();
+              else if (type === 'santa') SoundFX.playSantaHoHoHo();
+              else SoundFX.playTryAgain();
+            }}
+          />
+        </main>
+
+        {/* BOTTOM NAVIGATION BAR */}
+        <footer className="absolute bottom-3 left-0 right-0 h-[48px] z-30 flex items-center justify-between px-7 pointer-events-none">
+          {currentSlide > 0 ? (
+            <button
+              type="button"
+              onClick={prevSlide}
+              className="hud-chip btn-festive px-5 py-2 rounded-2xl font-display font-bold text-lg flex items-center gap-2 shadow pointer-events-auto"
+            >
+              <ChevronLeft className="w-5 h-5" />
+              <span>Back</span>
+            </button>
+          ) : (
+            <div />
+          )}
+
+          <div className="flex items-center gap-2.5 pointer-events-auto">
+            {currentSlide === 15 && actionRound < 5 && (
+              <button
+                type="button"
+                onClick={skipSlideAction}
+                title="Skip spin actions and move to the next slide"
+                className="hud-chip btn-festive px-4 py-2 rounded-2xl font-display font-bold text-lg flex items-center gap-1.5 shadow"
+              >
+                <span>Skip</span>
+                <SkipForward className="w-5 h-5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={nextSlide}
+              className="btn-festive px-6 py-2 rounded-2xl bg-[#D62828] hover:bg-[#B91C1C] text-white font-display font-bold text-lg flex items-center gap-2 shadow-md"
+            >
+              {renderNextCue()}
+            </button>
+          </div>
+        </footer>
+
+        {/* PROGRESS BAR */}
+        <div className="absolute bottom-0 left-0 right-0 h-[5px] bg-[#165B33]/15 z-35">
+          <div
+            className="h-full transition-all duration-300"
+            style={{
+              width: `${progressPct}%`,
+              background: 'linear-gradient(90deg, #D62828, #F59E0B, #165B33)',
+            }}
+          />
+        </div>
+      </div>
+
+      {/* TEACHER & EDB GUIDE DRAWER */}
+      <TeacherDrawer
+        isOpen={notesOpen}
+        activeTab={drawerTab}
+        currentSlide={currentSlide}
+        totalSlides={TOTAL_SLIDES}
+        schoolName={schoolName}
+        textOverrides={textOverrides}
+        sfxEnabled={sfxEnabled}
+        musicEnabled={musicEnabled}
+        pipLockEnabled={pipLockEnabled}
+        postcardConfig={postcardConfig}
+        deletedCount={deletedSlides.size}
+        onClose={() => setNotesOpen(false)}
+        onSwitchTab={setDrawerTab}
+        onUpdateSchoolName={handleUpdateSchoolName}
+        onResetAllActivities={handleResetAllActivities}
+        onDownloadBackup={handleDownloadBackup}
+        onDeleteCurrentSlide={handleDeleteCurrentSlide}
+        onRestoreDeletedSlides={handleRestoreDeletedSlides}
+        onToggleSfx={() => {
+          setSfxEnabled((prev) => {
+            const next = !prev;
+            showToast(next ? '🔊 Sound effects on' : '🔇 Sound effects off');
+            return next;
+          });
+        }}
+        onToggleMusic={() => {
+          setMusicEnabled((prev) => {
+            const next = !prev;
+            showToast(next ? '🎵 Song music on' : '🎵 Song music off');
+            return next;
+          });
+        }}
+        onTogglePipLock={() => {
+          setPipLockEnabled((prev) => {
+            const next = !prev;
+            showToast(next ? '🔒 Pip Lock on — find Pip to advance' : '🔓 Pip Lock off — free navigation');
+            return next;
+          });
+        }}
+        onUpdateSlideText={handleUpdateSlideText}
+        onResetCurrentSlideText={handleResetCurrentSlideText}
+        onResetAllCustomText={handleResetAllCustomText}
+        onUploadPostcardImage={handleUploadPostcardImage}
+        onResetCustomPostcard={handleResetCustomPostcard}
+        onCopyPostcardPreset={handleCopyPostcardPreset}
+      />
+
+      {/* SLIDE NAVIGATOR MODAL */}
+      <SlideNavigatorModal
+        isOpen={menuOpen}
+        currentSlide={currentSlide}
+        schoolName={displaySchoolName}
+        deletedSlides={deletedSlides}
+        onClose={() => setMenuOpen(false)}
+        onSelectSlide={(idx) => goToSlide(idx, idx > currentSlide ? 1 : -1)}
+        onRestoreSlide={(idx) => {
+          setDeletedSlides((prev) => {
+            const next = new Set(prev);
+            next.delete(idx);
+            return next;
+          });
+          showToast(`♻️ Restored Slide ${idx + 1}`);
+        }}
+        onRestoreAll={handleRestoreDeletedSlides}
+      />
+    </div>
+  );
+}

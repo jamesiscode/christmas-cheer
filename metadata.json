@@ -1,0 +1,6 @@
+{
+  "name": "Merry Christmas! Open Day ESL Adventure",
+  "description": "An interactive 29-slide K1-K3 Christmas ESL Open Day presentation with phonics, songs, Rudolph's storybook, freeze dance, quizzes, Sneaky Pip hide-and-seek, postcard workshop, and a live teacher guide.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
