@@ -11,6 +11,7 @@ import {
   Music,
   PenSquare,
   Presentation,
+  Repeat,
   RotateCcw,
   School,
   Trash2,
@@ -20,8 +21,22 @@ import {
   X,
 } from 'lucide-react';
 import { SLIDE_EDIT_META } from '../data/slideDefaults';
-import { PIP_SPOTS, TEACHER_NOTES } from '../data/teacherNotes';
-import { DrawerTab, PostcardConfig } from '../types/presentation';
+import {
+  getResolvedTeacherNote,
+  isSongSlideIndex,
+  resolveSlideSongId,
+  SONG_CATALOG,
+  SONG_IDS,
+} from '../data/songs';
+import { DEFAULT_SCHOOL_NAME, PIP_SPOTS } from '../data/teacherNotes';
+import {
+  DrawerTab,
+  PostcardConfig,
+  SongAudioMode,
+  SongId,
+  SongPlayRepeatCount,
+  SongRepeatMode,
+} from '../types/presentation';
 
 interface TeacherDrawerProps {
   isOpen: boolean;
@@ -33,6 +48,10 @@ interface TeacherDrawerProps {
   sfxEnabled: boolean;
   musicEnabled: boolean;
   pipLockEnabled: boolean;
+  songAudioMode: SongAudioMode;
+  songRepeatMode: SongRepeatMode;
+  repeatedSongId: SongId;
+  songRepeatCount: SongPlayRepeatCount;
   postcardConfig: PostcardConfig;
   deletedCount: number;
   onClose: () => void;
@@ -45,6 +64,10 @@ interface TeacherDrawerProps {
   onToggleSfx: () => void;
   onToggleMusic: () => void;
   onTogglePipLock: () => void;
+  onChangeSongAudioMode: (mode: SongAudioMode) => void;
+  onChangeSongRepeatMode: (mode: SongRepeatMode) => void;
+  onChangeRepeatedSongId: (songId: SongId) => void;
+  onChangeSongRepeatCount: (count: SongPlayRepeatCount) => void;
   onUpdateSlideText: (key: string, val: string) => void;
   onResetCurrentSlideText: () => void;
   onResetAllCustomText: () => void;
@@ -63,6 +86,10 @@ export const TeacherDrawer: React.FC<TeacherDrawerProps> = ({
   sfxEnabled,
   musicEnabled,
   pipLockEnabled,
+  songAudioMode,
+  songRepeatMode,
+  repeatedSongId,
+  songRepeatCount,
   postcardConfig,
   deletedCount,
   onClose,
@@ -75,6 +102,10 @@ export const TeacherDrawer: React.FC<TeacherDrawerProps> = ({
   onToggleSfx,
   onToggleMusic,
   onTogglePipLock,
+  onChangeSongAudioMode,
+  onChangeSongRepeatMode,
+  onChangeRepeatedSongId,
+  onChangeSongRepeatCount,
   onUpdateSlideText,
   onResetCurrentSlideText,
   onResetAllCustomText,
@@ -82,8 +113,15 @@ export const TeacherDrawer: React.FC<TeacherDrawerProps> = ({
   onResetCustomPostcard,
   onCopyPostcardPreset,
 }) => {
-  const note = TEACHER_NOTES[currentSlide] || TEACHER_NOTES[0];
-  const slideFields = SLIDE_EDIT_META[currentSlide] || [];
+  const note = getResolvedTeacherNote(currentSlide, songRepeatMode, repeatedSongId);
+  const isRepeatedSongSlide = songRepeatMode === 'repeat' && isSongSlideIndex(currentSlide);
+  const activeSongMeta = isRepeatedSongSlide
+    ? SONG_CATALOG[resolveSlideSongId(currentSlide, songRepeatMode, repeatedSongId)]
+    : null;
+  const editMetaSlideIdx = activeSongMeta ? activeSongMeta.originalSlideIdx : currentSlide;
+  const slideFields = SLIDE_EDIT_META[editMetaSlideIdx] || [];
+  const activeSchoolName = schoolName.trim() || DEFAULT_SCHOOL_NAME;
+  const resolvedTip = note.tip.replace(DEFAULT_SCHOOL_NAME, activeSchoolName);
 
   return (
     <aside
@@ -163,7 +201,7 @@ export const TeacherDrawer: React.FC<TeacherDrawerProps> = ({
               <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300 mb-1">
                 Teacher Cue &amp; Classroom Tip
               </p>
-              <p className="text-sm text-white leading-relaxed">{note.tip}</p>
+              <p className="text-sm text-white leading-relaxed">{resolvedTip}</p>
             </div>
 
             {/* Values */}
@@ -175,6 +213,166 @@ export const TeacherDrawer: React.FC<TeacherDrawerProps> = ({
               <p className="text-xs text-emerald-100 leading-relaxed">
                 Highlight <b>Love, Kindness &amp; Gratitude</b> (愛、仁慈、感恩). During postcard craft, invite visiting parents to whisper gentle praise in English or Cantonese while children trace or draw!
               </p>
+            </div>
+
+            {/* Sing-Along Song Settings */}
+            <div className="p-3.5 rounded-2xl bg-emerald-950/85 border border-emerald-700/80 space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <Music className="w-3.5 h-3.5" />
+                  <span>Sing-Along Song Settings</span>
+                </p>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-900 text-emerald-200">
+                  Auto-saves
+                </span>
+              </div>
+
+              {/* 1. Audio Sound Option */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                  Song Audio Style
+                </p>
+                <div className="grid grid-cols-1 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onChangeSongAudioMode('browser')}
+                    className={`w-full text-left px-3 py-2 rounded-xl border transition cursor-pointer ${
+                      songAudioMode === 'browser'
+                        ? 'bg-amber-400 text-[#1C2A22] border-amber-300 shadow-sm'
+                        : 'bg-emerald-900/50 text-emerald-100 border-emerald-800 hover:bg-emerald-900'
+                    }`}
+                  >
+                    <p className="font-display font-bold text-xs leading-tight">1. Browser Audio</p>
+                    <p
+                      className={`text-[11px] leading-snug mt-0.5 ${
+                        songAudioMode === 'browser' ? 'text-[#1C2A22]/80 font-semibold' : 'text-emerald-200/80'
+                      }`}
+                    >
+                      Original simple single-note melody tones
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onChangeSongAudioMode('improved')}
+                    className={`w-full text-left px-3 py-2 rounded-xl border transition cursor-pointer ${
+                      songAudioMode === 'improved'
+                        ? 'bg-amber-400 text-[#1C2A22] border-amber-300 shadow-sm'
+                        : 'bg-emerald-900/50 text-emerald-100 border-emerald-800 hover:bg-emerald-900'
+                    }`}
+                  >
+                    <p className="font-display font-bold text-xs leading-tight">2. Improved Browser Audio</p>
+                    <p
+                      className={`text-[11px] leading-snug mt-0.5 ${
+                        songAudioMode === 'improved' ? 'text-[#1C2A22]/80 font-semibold' : 'text-emerald-200/80'
+                      }`}
+                    >
+                      Count-in beat, sleigh bells, warm chords &amp; fuller melody
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Sing-Along Repeat Count (1x to 4x total) */}
+              <div className="space-y-1.5 pt-2 border-t border-emerald-800/80">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                  Sing-Along Repeats (Per Slide)
+                </p>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {([0, 1, 2, 3] as SongPlayRepeatCount[]).map((count) => {
+                    const selected = songRepeatCount === count;
+                    const label = count === 0 ? 'No Repeat' : `Repeat ${count}×`;
+                    const sub = `${count + 1}× Total`;
+                    return (
+                      <button
+                        key={count}
+                        type="button"
+                        onClick={() => onChangeSongRepeatCount(count)}
+                        className={`px-1.5 py-2 rounded-xl border text-center transition cursor-pointer ${
+                          selected
+                            ? 'bg-amber-400 text-[#1C2A22] border-amber-300 shadow-sm'
+                            : 'bg-emerald-900/50 text-emerald-100 border-emerald-800 hover:bg-emerald-900'
+                        }`}
+                      >
+                        <p className="font-display font-bold text-[11px] leading-tight">{label}</p>
+                        <p
+                          className={`text-[10px] leading-tight mt-0.5 ${
+                            selected ? 'text-[#1C2A22]/80 font-bold' : 'text-emerald-200/75'
+                          }`}
+                        >
+                          {sub}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-emerald-200/85 leading-snug">
+                  Count-in plays once at the start; repeats flow straight into the song.
+                </p>
+              </div>
+
+              {/* 3. Repeat Same Song vs 3 Separate Songs */}
+              <div className="space-y-1.5 pt-2 border-t border-emerald-800/80">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
+                  <Repeat className="w-3 h-3" />
+                  <span>Lesson Song Plan (Slides 5, 13 &amp; 27)</span>
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onChangeSongRepeatMode('separate')}
+                    className={`px-2.5 py-2 rounded-xl border font-display font-bold text-xs transition cursor-pointer ${
+                      songRepeatMode === 'separate'
+                        ? 'bg-amber-400 text-[#1C2A22] border-amber-300'
+                        : 'bg-emerald-900/50 text-emerald-100 border-emerald-800 hover:bg-emerald-900'
+                    }`}
+                  >
+                    3 Separate Songs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeSongRepeatMode('repeat')}
+                    className={`px-2.5 py-2 rounded-xl border font-display font-bold text-xs transition cursor-pointer ${
+                      songRepeatMode === 'repeat'
+                        ? 'bg-amber-400 text-[#1C2A22] border-amber-300'
+                        : 'bg-emerald-900/50 text-emerald-100 border-emerald-800 hover:bg-emerald-900'
+                    }`}
+                  >
+                    Repeat Same Song
+                  </button>
+                </div>
+
+                {songRepeatMode === 'repeat' && (
+                  <div className="pt-1.5 space-y-1.5">
+                    <p className="text-[11px] font-bold text-amber-200">
+                      Choose which song students practice on all 3 song slides:
+                    </p>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {SONG_IDS.map((sid) => {
+                        const meta = SONG_CATALOG[sid];
+                        const selected = repeatedSongId === sid;
+                        return (
+                          <button
+                            key={sid}
+                            type="button"
+                            onClick={() => onChangeRepeatedSongId(sid)}
+                            className={`px-2 py-2 rounded-xl border font-display font-bold text-[11px] leading-tight transition cursor-pointer ${
+                              selected
+                                ? 'bg-[#D62828] text-white border-red-400 shadow-sm'
+                                : 'bg-emerald-900/60 text-emerald-100 border-emerald-800 hover:bg-emerald-800'
+                            }`}
+                          >
+                            {meta.shortTitle}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-emerald-200/90 leading-snug">
+                      Slides 5, 13 &amp; 27 now all show <b>{SONG_CATALOG[repeatedSongId].title}</b>!
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* School Name Customizer */}
@@ -284,15 +482,25 @@ export const TeacherDrawer: React.FC<TeacherDrawerProps> = ({
 
             <div className="p-3 rounded-xl bg-emerald-900/60 border border-emerald-700/80">
               <p className="text-xs font-bold text-emerald-100 leading-snug">
-                Edit any text on <b className="text-amber-300">Slide {currentSlide + 1}</b> below. Changes update live and auto-save!
+                {activeSongMeta ? (
+                  <>
+                    Editing shared practice song <b className="text-amber-300">{activeSongMeta.shortTitle}</b> (updates Slides 5, 13 &amp; 27 live!).
+                  </>
+                ) : (
+                  <>
+                    Edit any text on <b className="text-amber-300">Slide {currentSlide + 1}</b> below. Changes update live and auto-save!
+                  </>
+                )}
               </p>
             </div>
 
             {/* Per-slide text fields */}
             <div className="space-y-3">
               {slideFields.map((field) => {
-                const isModified = field.key in textOverrides;
-                const currentVal = isModified ? textOverrides[field.key] : field.defaultValue;
+                const hasOwn = Object.prototype.hasOwnProperty.call(textOverrides, field.key);
+                const overrideVal = hasOwn ? textOverrides[field.key] : undefined;
+                const isModified = typeof overrideVal === 'string';
+                const currentVal = isModified ? overrideVal : field.defaultValue;
                 return (
                   <div
                     key={field.key}

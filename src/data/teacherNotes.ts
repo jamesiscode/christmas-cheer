@@ -19,7 +19,7 @@ export const DEFAULT_POSTCARD_PRESET: PostcardConfig = {
       w: 42,
       size: 22,
       minH: 150,
-      showLabel: true,
+      showLabel: false,
     },
     {
       id: 'to',
@@ -48,11 +48,48 @@ export const DEFAULT_POSTCARD_PRESET: PostcardConfig = {
   ],
 };
 
-export function clonePostcardPreset(src: PostcardConfig): PostcardConfig {
+export function clonePostcardPreset(src: unknown): PostcardConfig {
+  const raw = src && typeof src === 'object' ? (src as Partial<PostcardConfig>) : {};
+  const rawFields = Array.isArray(raw.fields) ? raw.fields : [];
+
+  const fields = DEFAULT_POSTCARD_PRESET.fields.map((def) => {
+    const match = rawFields.find(
+      (item): item is PostcardConfig['fields'][number] =>
+        Boolean(item && typeof item === 'object' && item.id === def.id),
+    );
+    if (!match) return { ...def };
+    const w = typeof match.w === 'number' && Number.isFinite(match.w) ? Math.max(10, Math.min(95, match.w)) : def.w;
+    const x = typeof match.x === 'number' && Number.isFinite(match.x) ? Math.max(0, Math.min(100 - w, match.x)) : def.x;
+    const y = typeof match.y === 'number' && Number.isFinite(match.y) ? Math.max(0, Math.min(85, match.y)) : def.y;
+    const color =
+      typeof match.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(match.color.trim())
+        ? match.color.trim()
+        : undefined;
+    const lineColors = Array.isArray(match.lineColors)
+      ? match.lineColors.map((c) =>
+          typeof c === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(c.trim()) ? c.trim() : '#1C2A22',
+        )
+      : undefined;
+    return {
+      id: def.id,
+      label: typeof match.label === 'string' && match.label.trim() ? match.label : def.label,
+      placeholder: typeof match.placeholder === 'string' ? match.placeholder : def.placeholder,
+      text: typeof match.text === 'string' ? match.text : def.text,
+      color,
+      lineColors,
+      x,
+      y,
+      w,
+      size: typeof match.size === 'number' && Number.isFinite(match.size) ? Math.max(12, Math.min(64, match.size)) : def.size,
+      minH: typeof match.minH === 'number' && Number.isFinite(match.minH) ? Math.max(20, Math.min(400, match.minH)) : def.minH,
+      showLabel: def.id === 'message' ? false : typeof match.showLabel === 'boolean' ? match.showLabel : def.showLabel,
+    };
+  });
+
   return {
-    imageUrl: src.imageUrl || '',
-    showGuides: src.showGuides !== false,
-    fields: (src.fields || []).map((f) => ({ ...f })),
+    imageUrl: typeof raw.imageUrl === 'string' ? raw.imageUrl : '',
+    showGuides: raw.showGuides !== false,
+    fields,
   };
 }
 

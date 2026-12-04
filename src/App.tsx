@@ -24,9 +24,15 @@ import { SlideNavigatorModal } from './components/SlideNavigatorModal';
 import { SlidesDeck } from './components/SlidesDeck';
 import { TeacherDrawer } from './components/TeacherDrawer';
 import {
+  isSongSlideIndex,
+  SONG_CATALOG,
+  STORAGE_SONG_SETTINGS_KEY,
+} from './data/songs';
+import {
   clonePostcardPreset,
   DEFAULT_POSTCARD_PRESET,
   DEFAULT_SCHOOL_NAME,
+  PIP_SPOTS,
   SLIDE_PIP_MAP,
   STORAGE_POSTCARD_KEY,
   STORAGE_SCHOOL_KEY,
@@ -41,11 +47,58 @@ import {
   PostcardConfig,
   PostcardField,
   PostcardSide,
+  SongAudioMode,
   SongId,
+  SongPlaybackStatus,
+  SongPlayRepeatCount,
+  SongRepeatMode,
+  SongSettings,
 } from './types/presentation';
 import { SoundFX } from './utils/soundFx';
 
 const TOTAL_SLIDES = TEACHER_NOTES.length; // 29
+const DEFAULT_CRAFT_TIMER_SECONDS = 420; // 7 minutes (Slide 26 Postcard)
+const DEFAULT_PUZZLE_TIMER_SECONDS = 240; // 4 minutes (Slide 23 Puzzle)
+
+const DEFAULT_SONG_SETTINGS: SongSettings = {
+  audioMode: 'improved',
+  repeatMode: 'separate',
+  repeatedSongId: 'jingle',
+  repeatCount: 1, // Default: repeats 1x (total of 2 playthroughs)
+};
+
+function loadInitialSongSettings(): SongSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_SONG_SETTINGS_KEY);
+    if (!raw) return DEFAULT_SONG_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<SongSettings> | null;
+    if (!parsed || typeof parsed !== 'object') return DEFAULT_SONG_SETTINGS;
+    const audioMode: SongAudioMode =
+      parsed.audioMode === 'improved' || parsed.audioMode === 'browser'
+        ? parsed.audioMode
+        : DEFAULT_SONG_SETTINGS.audioMode;
+    const repeatMode: SongRepeatMode =
+      parsed.repeatMode === 'repeat' || parsed.repeatMode === 'separate'
+        ? parsed.repeatMode
+        : DEFAULT_SONG_SETTINGS.repeatMode;
+    const repeatedSongId: SongId =
+      parsed.repeatedSongId === 'jingle' ||
+      parsed.repeatedSongId === 'rudolph' ||
+      parsed.repeatedSongId === 'wish'
+        ? parsed.repeatedSongId
+        : DEFAULT_SONG_SETTINGS.repeatedSongId;
+    const repeatCount: SongPlayRepeatCount =
+      parsed.repeatCount === 0 ||
+      parsed.repeatCount === 1 ||
+      parsed.repeatCount === 2 ||
+      parsed.repeatCount === 3
+        ? parsed.repeatCount
+        : DEFAULT_SONG_SETTINGS.repeatCount;
+    return { audioMode, repeatMode, repeatedSongId, repeatCount };
+  } catch {
+    return DEFAULT_SONG_SETTINGS;
+  }
+}
 
 function loadInitialSchool(): string {
   try {
@@ -60,7 +113,14 @@ function loadInitialSchool(): string {
 function loadInitialOverrides(): Record<string, string> {
   try {
     const raw = localStorage.getItem(STORAGE_TEXT_KEY);
-    if (raw) return JSON.parse(raw) || {};
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, string> = {};
+    Object.entries(parsed).forEach(([k, v]) => {
+      if (typeof v === 'string') clean[k] = v;
+    });
+    return clean;
   } catch {
     // Ignore
   }
@@ -71,9 +131,18 @@ function loadInitialPostcard(): PostcardConfig {
   try {
     const raw = localStorage.getItem(STORAGE_POSTCARD_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.fields)) {
-        return clonePostcardPreset(parsed);
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { fields?: unknown }).fields)) {
+        const preset = clonePostcardPreset(parsed);
+        return {
+          ...preset,
+          fields: preset.fields.map((f) => ({
+            ...f,
+            text: '',
+            color: undefined,
+            lineColors: undefined,
+          })),
+        };
       }
     }
   } catch {
@@ -97,6 +166,7 @@ export default function App() {
   const [sfxEnabled, setSfxEnabled] = useState(true);
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [pipLockEnabled, setPipLockEnabled] = useState(true);
+  const [songSettings, setSongSettings] = useState<SongSettings>(loadInitialSongSettings);
 
   // School & Live Text Customizations
   const [schoolName, setSchoolName] = useState<string>(loadInitialSchool);
@@ -107,6 +177,9 @@ export default function App() {
   const [pipFound, setPipFound] = useState<Set<PipSpotId>>(() => new Set());
   const [playingSong, setPlayingSong] = useState<SongId | null>(null);
   const [activeLyricLine, setActiveLyricLine] = useState<number | null>(null);
+  const [songPlaybackStatus, setSongPlaybackStatus] = useState<SongPlaybackStatus>('idle');
+  const [songCurrentPass, setSongCurrentPass] = useState<number | null>(null);
+  const songPausedOffsetRef = useRef(0);
   const [storyCheckSolved, setStoryCheckSolved] = useState<{ 1: boolean; 2: boolean }>({ 1: false, 2: false });
   const [actionRound, setActionRound] = useState(0);
   const [usedActions, setUsedActions] = useState<number[]>([]);
@@ -119,23 +192,32 @@ export default function App() {
   const [patternSolved, setPatternSolved] = useState(false);
   const [finaleOpened, setFinaleOpened] = useState(false);
 
-  // Postcard workshop state
+  // Postcard workshop & puzzle timer state
   const [postcardSide, setPostcardSide] = useState<PostcardSide>('back');
-  const [timerSeconds, setTimerSeconds] = useState(420);
+  const [timerSeconds, setTimerSeconds] = useState(DEFAULT_CRAFT_TIMER_SECONDS);
   const [timerRunning, setTimerRunning] = useState(false);
+  const [puzzleTimerSeconds, setPuzzleTimerSeconds] = useState(DEFAULT_PUZZLE_TIMER_SECONDS);
+  const [puzzleTimerRunning, setPuzzleTimerRunning] = useState(false);
 
   // Toast, confetti & Christmas Magic burst
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [confetti, setConfetti] = useState<ConfettiPiece[]>([]);
   const confettiCounterRef = useRef(0);
+  const confettiTimersRef = useRef<number[]>([]);
   const [magicBurst, setMagicBurst] = useState<ChristmasMagicBurst | null>(null);
   const magicCounterRef = useRef(0);
   const magicTimerRef = useRef<number | null>(null);
+  const [resetNonce, setResetNonce] = useState(0);
 
   const clearSpinTimers = useCallback(() => {
     spinTimersRef.current.forEach((id) => window.clearTimeout(id));
     spinTimersRef.current = [];
+  }, []);
+
+  const clearConfettiTimers = useCallback(() => {
+    confettiTimersRef.current.forEach((id) => window.clearTimeout(id));
+    confettiTimersRef.current = [];
   }, []);
 
   // Sync audio preferences to SoundFX singleton
@@ -143,22 +225,27 @@ export default function App() {
     SoundFX.soundEnabled = soundEnabled;
     SoundFX.sfxEnabled = sfxEnabled;
     SoundFX.musicEnabled = musicEnabled;
+    SoundFX.songAudioMode = songSettings.audioMode;
     if (!soundEnabled || !musicEnabled) {
       SoundFX.stopAllSongs();
+      songPausedOffsetRef.current = 0;
       setPlayingSong(null);
       setActiveLyricLine(null);
+      setSongPlaybackStatus('idle');
+      setSongCurrentPass(null);
     }
-  }, [soundEnabled, sfxEnabled, musicEnabled]);
+  }, [soundEnabled, sfxEnabled, musicEnabled, songSettings.audioMode]);
 
   // Clean up audio & timers on unmount
   useEffect(() => {
     return () => {
       SoundFX.stopAllSongs();
       clearSpinTimers();
+      clearConfettiTimers();
       if (magicTimerRef.current) window.clearTimeout(magicTimerRef.current);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
-  }, [clearSpinTimers]);
+  }, [clearConfettiTimers, clearSpinTimers]);
 
   // Scale 1280x720 stage crisply to viewport
   useEffect(() => {
@@ -207,10 +294,12 @@ export default function App() {
       };
     });
     setConfetti((prev) => [...prev, ...batch]);
-    window.setTimeout(() => {
+    const timerId = window.setTimeout(() => {
+      confettiTimersRef.current = confettiTimersRef.current.filter((id) => id !== timerId);
       const ids = new Set(batch.map((b) => b.id));
       setConfetti((prev) => prev.filter((p) => !ids.has(p.id)));
     }, 3100);
+    confettiTimersRef.current.push(timerId);
   }, []);
 
   const triggerChristmasMagic = useCallback(
@@ -238,81 +327,234 @@ export default function App() {
     [launchConfetti, showToast],
   );
 
-  // 7-Minute Craft Timer interval
+  // 7-Minute Craft Timer interval (pure updater + completion effect)
   useEffect(() => {
     if (!timerRunning) return;
     const id = window.setInterval(() => {
-      setTimerSeconds((prev) => {
-        if (prev <= 1) {
-          setTimerRunning(false);
-          SoundFX.playFanfare();
-          showToast('⏰ Craft time is up! Well done, everyone!');
-          return 0;
-        }
-        return prev - 1;
-      });
+      setTimerSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [timerRunning, showToast]);
+  }, [timerRunning]);
+
+  useEffect(() => {
+    if (timerRunning && timerSeconds === 0) {
+      setTimerRunning(false);
+      SoundFX.playFanfare();
+      showToast('⏰ Craft time is up! Well done, everyone!');
+    }
+  }, [timerRunning, timerSeconds, showToast]);
+
+  // Puzzle Countdown Timer interval (pure updater + completion effect)
+  useEffect(() => {
+    if (!puzzleTimerRunning) return;
+    const id = window.setInterval(() => {
+      setPuzzleTimerSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [puzzleTimerRunning]);
+
+  useEffect(() => {
+    if (puzzleTimerRunning && puzzleTimerSeconds === 0) {
+      setPuzzleTimerRunning(false);
+      SoundFX.playFanfare();
+      showToast('⏰ Puzzle time is up! Well done, everyone!');
+    }
+  }, [puzzleTimerRunning, puzzleTimerSeconds, showToast]);
 
   const stopSongPlayback = useCallback(() => {
     SoundFX.stopAllSongs();
+    songPausedOffsetRef.current = 0;
     setPlayingSong(null);
     setActiveLyricLine(null);
+    setSongPlaybackStatus('idle');
+    setSongCurrentPass(null);
   }, []);
 
-  const handlePlaySong = useCallback(
-    (songId: SongId) => {
+  const startSongFromOffset = useCallback(
+    (songId: SongId, startOffsetSec: number) => {
       if (!soundEnabled || !musicEnabled) {
         showToast('🔇 Unmute sound & music to play the melody!');
         return;
       }
-      setPlayingSong(songId);
-      setActiveLyricLine(1);
-      SoundFX.playSong(songId, (line) => {
-        setActiveLyricLine(line);
-        if (line === null) {
-          setPlayingSong(null);
-        }
-      });
+      const started = SoundFX.playSong(
+        songId,
+        (line, passNum) => {
+          setActiveLyricLine(line);
+          setSongCurrentPass(passNum);
+          if (line === null) {
+            songPausedOffsetRef.current = 0;
+            setPlayingSong(null);
+            setSongPlaybackStatus('idle');
+          }
+        },
+        {
+          mode: songSettings.audioMode,
+          repeatCount: songSettings.repeatCount,
+          startOffsetSec,
+        },
+      );
+      if (started) {
+        setPlayingSong(songId);
+        setSongPlaybackStatus('playing');
+      } else {
+        songPausedOffsetRef.current = 0;
+        setPlayingSong(null);
+        setActiveLyricLine(null);
+        setSongPlaybackStatus('idle');
+        setSongCurrentPass(null);
+        showToast('🔇 Audio playback is unavailable in this browser');
+      }
     },
-    [soundEnabled, musicEnabled, showToast],
+    [musicEnabled, showToast, songSettings.audioMode, songSettings.repeatCount, soundEnabled],
   );
 
-  // Navigate to a slide safely skipping deleted slides
-  const goToSlide = useCallback(
-    (targetIdx: number, direction: 1 | -1 = 1) => {
+  const handlePlaySong = useCallback(
+    (songId: SongId) => {
+      songPausedOffsetRef.current = 0;
+      startSongFromOffset(songId, 0);
+    },
+    [startSongFromOffset],
+  );
+
+  const handlePauseSong = useCallback(() => {
+    if (songPlaybackStatus !== 'playing' || !playingSong) return;
+    songPausedOffsetRef.current = SoundFX.pauseSong();
+    SoundFX.playClick();
+    setSongPlaybackStatus('paused');
+  }, [playingSong, songPlaybackStatus]);
+
+  const handleResumeSong = useCallback(() => {
+    if (songPlaybackStatus !== 'paused' || !playingSong) return;
+    startSongFromOffset(playingSong, songPausedOffsetRef.current);
+  }, [playingSong, songPlaybackStatus, startSongFromOffset]);
+
+  const handleRestartSong = useCallback(() => {
+    if (!playingSong) return;
+    songPausedOffsetRef.current = 0;
+    startSongFromOffset(playingSong, 0);
+  }, [playingSong, startSongFromOffset]);
+
+  const saveSongSettings = useCallback((next: SongSettings) => {
+    try {
+      localStorage.setItem(STORAGE_SONG_SETTINGS_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
+
+  const handleChangeSongAudioMode = useCallback(
+    (audioMode: SongAudioMode) => {
       stopSongPlayback();
-      let idx = Math.max(0, Math.min(TOTAL_SLIDES - 1, targetIdx));
-      if (deletedSlides.has(idx)) {
-        let probe = idx;
-        while (probe >= 0 && probe < TOTAL_SLIDES && deletedSlides.has(probe)) {
-          probe += direction;
+      SoundFX.playClick();
+      setSongSettings((prev) => {
+        const next: SongSettings = { ...prev, audioMode };
+        saveSongSettings(next);
+        return next;
+      });
+      showToast(
+        audioMode === 'improved'
+          ? '🎶 Song audio: Improved Browser Audio!'
+          : '🎵 Song audio: Classic Browser Audio',
+      );
+    },
+    [saveSongSettings, showToast, stopSongPlayback],
+  );
+
+  const handleChangeSongRepeatMode = useCallback(
+    (repeatMode: SongRepeatMode) => {
+      stopSongPlayback();
+      SoundFX.playClick();
+      setSongSettings((prev) => {
+        const next: SongSettings = { ...prev, repeatMode };
+        saveSongSettings(next);
+        if (repeatMode === 'repeat') {
+          showToast(
+            `🔁 Repeating "${SONG_CATALOG[next.repeatedSongId].shortTitle}" across all 3 song slides!`,
+          );
+        } else {
+          showToast('🎵 Switched back to 3 separate Christmas songs');
         }
-        if (probe < 0 || probe >= TOTAL_SLIDES) {
-          // Search the opposite direction so we always land on an active slide
-          probe = idx;
-          while (probe >= 0 && probe < TOTAL_SLIDES && deletedSlides.has(probe)) {
-            probe -= direction;
-          }
-        }
-        if (probe >= 0 && probe < TOTAL_SLIDES) idx = probe;
+        return next;
+      });
+    },
+    [saveSongSettings, showToast, stopSongPlayback],
+  );
+
+  const handleChangeRepeatedSongId = useCallback(
+    (repeatedSongId: SongId) => {
+      stopSongPlayback();
+      SoundFX.playClick();
+      setSongSettings((prev) => {
+        const next: SongSettings = { ...prev, repeatMode: 'repeat', repeatedSongId };
+        saveSongSettings(next);
+        return next;
+      });
+      showToast(`🔁 Practice song set to "${SONG_CATALOG[repeatedSongId].title}"`);
+    },
+    [saveSongSettings, showToast, stopSongPlayback],
+  );
+
+  const handleChangeSongRepeatCount = useCallback(
+    (repeatCount: SongPlayRepeatCount) => {
+      stopSongPlayback();
+      SoundFX.playClick();
+      setSongSettings((prev) => {
+        const next: SongSettings = { ...prev, repeatCount };
+        saveSongSettings(next);
+        return next;
+      });
+      showToast(
+        repeatCount === 0
+          ? '🎵 Each song will play 1× (no repeat)'
+          : `🔁 Each song will repeat ${repeatCount}× (${repeatCount + 1}× total)`,
+      );
+    },
+    [saveSongSettings, showToast, stopSongPlayback],
+  );
+
+  // Active slide & Pip Spot projections accounting for skipped slides
+  const activeSlidesList = useMemo(
+    () => Array.from({ length: TOTAL_SLIDES }, (_, i) => i).filter((i) => !deletedSlides.has(i)),
+    [deletedSlides],
+  );
+  const firstActiveSlide = activeSlidesList[0] ?? 0;
+  const lastActiveSlide = activeSlidesList[activeSlidesList.length - 1] ?? TOTAL_SLIDES - 1;
+  const hasPrevActive = currentSlide > firstActiveSlide;
+
+  const requiredPipSpots = useMemo(
+    () => PIP_SPOTS.filter((spot) => !deletedSlides.has(spot.slideIndex)),
+    [deletedSlides],
+  );
+  const remainingPipCount = useMemo(
+    () => requiredPipSpots.filter((spot) => !pipFound.has(spot.id)).length,
+    [pipFound, requiredPipSpots],
+  );
+  const allRequiredPipsFound = remainingPipCount === 0;
+
+  const runSlideTransitionSideEffects = useCallback(
+    (fromIdx: number, toIdx: number) => {
+      stopSongPlayback();
+
+      // Auto-pause Puzzle Timer when leaving Slide 23 (index 22)
+      if (fromIdx === 22 && toIdx !== 22 && puzzleTimerRunning) {
+        setPuzzleTimerRunning(false);
+        showToast('Puzzle timer auto-paused ⏸️');
       }
 
-      // Auto-pause Craft Timer when leaving Slide 26 (index 25)!
-      if (currentSlide === 25 && idx !== 25 && timerRunning) {
+      // Auto-pause Craft Timer when leaving Slide 26 (index 25)
+      if (fromIdx === 25 && toIdx !== 25 && timerRunning) {
         setTimerRunning(false);
         showToast('Craft timer auto-paused ⏸️');
       }
 
       // Cancel active spin if navigating away from Slide 16
-      if (currentSlide === 15 && idx !== 15) {
+      if (fromIdx === 15 && toIdx !== 15) {
         clearSpinTimers();
         setIsSpinningAction(false);
       }
 
       // Reset transient Slide 16 round state when entering Slide 16 fresh
-      if (idx === 15 && currentSlide !== 15) {
+      if (toIdx === 15 && fromIdx !== 15) {
         clearSpinTimers();
         setIsSpinningAction(false);
         setActionRound(0);
@@ -321,29 +563,54 @@ export default function App() {
       }
 
       // Default to back side when entering Postcard Workshop
-      if (idx === 25 && currentSlide !== 25) {
+      if (toIdx === 25 && fromIdx !== 25) {
         setPostcardSide('back');
       }
 
-      if (idx !== currentSlide) {
-        SoundFX.playSlideTransition(idx);
+      if (toIdx !== fromIdx) {
+        SoundFX.playSlideTransition(toIdx);
       }
-      setCurrentSlide(idx);
     },
-    [clearSpinTimers, currentSlide, deletedSlides, showToast, stopSongPlayback, timerRunning],
+    [clearSpinTimers, puzzleTimerRunning, showToast, stopSongPlayback, timerRunning],
   );
 
-  // Auto-reveal Pip on Slide 28 when all 5 Pips have been found
+  // Navigate to a slide safely skipping deleted slides
+  const goToSlide = useCallback(
+    (targetIdx: number, direction: 1 | -1 = 1) => {
+      let idx = Math.max(0, Math.min(TOTAL_SLIDES - 1, targetIdx));
+      if (deletedSlides.has(idx)) {
+        let probe = idx;
+        while (probe >= 0 && probe < TOTAL_SLIDES && deletedSlides.has(probe)) {
+          probe += direction;
+        }
+        if (probe < 0 || probe >= TOTAL_SLIDES) {
+          probe = idx;
+          while (probe >= 0 && probe < TOTAL_SLIDES && deletedSlides.has(probe)) {
+            probe -= direction;
+          }
+        }
+        if (probe >= 0 && probe < TOTAL_SLIDES) idx = probe;
+      }
+
+      runSlideTransitionSideEffects(currentSlide, idx);
+      setCurrentSlide(idx);
+    },
+    [currentSlide, deletedSlides, runSlideTransitionSideEffects],
+  );
+
+  // Auto-reveal Pip on Slide 28 when all active Pips have been found
   useEffect(() => {
-    if (currentSlide === 27 && pipFound.size >= 5 && !finaleOpened) {
+    if (currentSlide === 27 && allRequiredPipsFound && !finaleOpened) {
       setFinaleOpened(true);
-      triggerChristmasMagic(
-        'elves',
-        '🎉 HOORAY! All 5 Pips found — Pip is big again!',
-        { confettiCount: 40 },
-      );
+      if (magicBurst?.mode !== 'sleigh') {
+        triggerChristmasMagic(
+          'elves',
+          '🎉 HOORAY! All Pips found — Pip is big again!',
+          { confettiCount: 40 },
+        );
+      }
     }
-  }, [currentSlide, finaleOpened, pipFound.size, triggerChristmasMagic]);
+  }, [allRequiredPipsFound, currentSlide, finaleOpened, magicBurst?.mode, triggerChristmasMagic]);
 
   // Smart Activity Handlers
   const handlePipFound = useCallback(
@@ -353,9 +620,10 @@ export default function App() {
       next.add(spotId);
       setPipFound(next);
 
-      if (isNew && next.size >= 5) {
+      const allFoundNow = requiredPipSpots.every((spot) => next.has(spot.id));
+      if (isNew && allFoundNow) {
         SoundFX.playFinalPipMagic();
-        triggerChristmasMagic('sleigh', `⭐ ALL 5 PIPS FOUND! Watch Santa fly! (5/5 🌟) 🧝‍♂️`, {
+        triggerChristmasMagic('sleigh', `⭐ ALL PIPS FOUND! Watch Santa fly! (${next.size}/5 🌟) 🧝‍♂️`, {
           confettiCount: 38,
           skipSound: true,
         });
@@ -372,7 +640,7 @@ export default function App() {
         );
       }
     },
-    [pipFound, triggerChristmasMagic],
+    [pipFound, requiredPipSpots, triggerChristmasMagic],
   );
 
   const handleAnswerStoryCheck = useCallback(
@@ -398,6 +666,11 @@ export default function App() {
       return;
     }
     const pool = [0, 1, 2, 3, 4].filter((i) => !usedActions.includes(i));
+    if (pool.length === 0) {
+      setActionRound(5);
+      showToast('🎉 All 5 actions done! Press Next to continue!');
+      return;
+    }
     const targetIdx = pool[Math.floor(Math.random() * pool.length)];
     const startIdx = actionActiveIdx !== null ? actionActiveIdx : 0;
     const offset = (targetIdx - startIdx + 5) % 5;
@@ -450,15 +723,20 @@ export default function App() {
       const nextStep = quiz1ClueStep + 1;
       setQuiz1ClueStep(nextStep);
       SoundFX.playClueReveal(nextStep);
-    } else {
+    } else if (!deletedSlides.has(18)) {
       goToSlide(18, 1);
       SoundFX.playSantaHoHoHo();
       triggerChristmasMagic('sleigh', '🎅 It’s SANTA CLAUS!', {
         confettiCount: 28,
         skipSound: true,
       });
+    } else if (currentSlide >= lastActiveSlide) {
+      SoundFX.playClick();
+      goToSlide(firstActiveSlide, 1);
+    } else {
+      goToSlide(currentSlide + 1, 1);
     }
-  }, [goToSlide, quiz1ClueStep, triggerChristmasMagic]);
+  }, [currentSlide, deletedSlides, firstActiveSlide, goToSlide, lastActiveSlide, quiz1ClueStep, triggerChristmasMagic]);
 
   const handleRevealReindeerSlot = useCallback(
     (num: number) => {
@@ -514,8 +792,9 @@ export default function App() {
 
   const handleOpenFinaleGift = useCallback(() => {
     if (finaleOpened) return;
-    if (pipLockEnabled && pipFound.size < 5) {
-      showToast(`🔍 Find all 5 Pips first! (${pipFound.size}/5 ⭐)`);
+    if (pipLockEnabled && !allRequiredPipsFound) {
+      const foundRequired = requiredPipSpots.length - remainingPipCount;
+      showToast(`🔍 Find all ${requiredPipSpots.length} Pips first! (${foundRequired}/${requiredPipSpots.length} ⭐)`);
       SoundFX.playTryAgain();
       return;
     }
@@ -523,13 +802,14 @@ export default function App() {
     triggerChristmasMagic('elves', '🎉 HOORAY! Pip is big again!', {
       confettiCount: 40,
     });
-  }, [finaleOpened, pipFound.size, pipLockEnabled, showToast, triggerChristmasMagic]);
+  }, [allRequiredPipsFound, finaleOpened, pipLockEnabled, remainingPipCount, requiredPipSpots.length, showToast, triggerChristmasMagic]);
 
-  const savePostcardConfig = useCallback((cfg: PostcardConfig) => {
+  const savePostcardConfig = useCallback((cfg: PostcardConfig): boolean => {
     try {
       localStorage.setItem(STORAGE_POSTCARD_KEY, JSON.stringify(cfg));
+      return true;
     } catch {
-      // Ignore
+      return false;
     }
   }, []);
 
@@ -537,6 +817,8 @@ export default function App() {
   const handleResetAllActivities = useCallback(() => {
     stopSongPlayback();
     clearSpinTimers();
+    clearConfettiTimers();
+    setConfetti([]);
     setIsSpinningAction(false);
     setPipFound(new Set());
     setStoryCheckSolved({ 1: false, 2: false });
@@ -550,15 +832,18 @@ export default function App() {
     setFinaleOpened(false);
     setPostcardSide('back');
     setTimerRunning(false);
-    setTimerSeconds(420);
+    setTimerSeconds(DEFAULT_CRAFT_TIMER_SECONDS);
+    setPuzzleTimerRunning(false);
+    setPuzzleTimerSeconds(DEFAULT_PUZZLE_TIMER_SECONDS);
     setDeletedSlides(new Set());
+    setResetNonce((n) => n + 1);
     if (magicTimerRef.current) window.clearTimeout(magicTimerRef.current);
     setMagicBurst(null);
     // Clear typed message/to/from text while keeping custom postcard background & positions
     setPostcardConfig((prev) => {
       const next = {
         ...prev,
-        fields: prev.fields.map((f) => ({ ...f, text: '' })),
+        fields: prev.fields.map((f) => ({ ...f, text: '', color: undefined, lineColors: undefined })),
       };
       savePostcardConfig(next);
       return next;
@@ -566,7 +851,7 @@ export default function App() {
     SoundFX.playClick();
     setCurrentSlide(0);
     showToast('✅ All games, Pip Hunt & postcard reset for the next group!');
-  }, [clearSpinTimers, savePostcardConfig, showToast, stopSongPlayback]);
+  }, [clearConfettiTimers, clearSpinTimers, savePostcardConfig, showToast, stopSongPlayback]);
 
   // Smart Presenter Clicker Forward Action
   const nextSlide = useCallback(() => {
@@ -618,7 +903,7 @@ export default function App() {
     }
 
     SoundFX.playClick();
-    if (currentSlide >= TOTAL_SLIDES - 1) {
+    if (currentSlide >= lastActiveSlide) {
       handleResetAllActivities();
     } else {
       goToSlide(currentSlide + 1, 1);
@@ -636,6 +921,7 @@ export default function App() {
     handleResetAllActivities,
     handleRevealNextClue,
     handleSpinAction,
+    lastActiveSlide,
     oddSolved,
     patternSolved,
     pipFound,
@@ -651,12 +937,12 @@ export default function App() {
       document.activeElement.blur();
     }
     SoundFX.playClick();
-    if (currentSlide >= TOTAL_SLIDES - 1) {
+    if (currentSlide >= lastActiveSlide) {
       handleResetAllActivities();
     } else {
       goToSlide(currentSlide + 1, 1);
     }
-  }, [currentSlide, goToSlide, handleResetAllActivities]);
+  }, [currentSlide, goToSlide, handleResetAllActivities, lastActiveSlide]);
 
   // Smart Presenter Clicker Back Action
   const prevSlide = useCallback(() => {
@@ -674,17 +960,30 @@ export default function App() {
       return;
     }
     SoundFX.playClick();
-    if (currentSlide > 0) {
+    if (currentSlide > firstActiveSlide) {
       goToSlide(currentSlide - 1, -1);
     }
-  }, [currentSlide, goToSlide, quiz1ClueStep, reindeerOrder.length]);
+  }, [currentSlide, firstActiveSlide, goToSlide, quiz1ClueStep, reindeerOrder.length]);
 
   const handleUpdatePostcardText = useCallback(
-    (id: PostcardField['id'], text: string) => {
+    (
+      id: PostcardField['id'],
+      text: string,
+      colorOpts?: { color?: string; lineColors?: string[] },
+    ) => {
       setPostcardConfig((prev) => {
         const next: PostcardConfig = {
           ...prev,
-          fields: prev.fields.map((f) => (f.id === id ? { ...f, text } : f)),
+          fields: prev.fields.map((f) => {
+            if (f.id !== id) return f;
+            if (text === '') {
+              return { ...f, text: '', color: undefined, lineColors: undefined };
+            }
+            if (colorOpts) {
+              return { ...f, text, color: colorOpts.color, lineColors: colorOpts.lineColors };
+            }
+            return { ...f, text };
+          }),
         };
         savePostcardConfig(next);
         return next;
@@ -711,7 +1010,7 @@ export default function App() {
     setPostcardConfig((prev) => {
       const next: PostcardConfig = {
         ...prev,
-        fields: prev.fields.map((f) => ({ ...f, text: '' })),
+        fields: prev.fields.map((f) => ({ ...f, text: '', color: undefined, lineColors: undefined })),
       };
       savePostcardConfig(next);
       return next;
@@ -720,16 +1019,32 @@ export default function App() {
 
   const handleUploadPostcardImage = useCallback(
     (file: File) => {
+      if (!file.type.startsWith('image/')) {
+        showToast('⚠️ Please choose an image file (PNG, JPG, WebP, etc.)');
+        return;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        showToast('⚠️ Image is too large (max 10 MB)');
+        return;
+      }
       const reader = new FileReader();
+      reader.onerror = () => {
+        showToast('⚠️ Could not read image file — please try another image');
+      };
       reader.onload = () => {
         if (typeof reader.result === 'string') {
+          let savedOk = true;
           setPostcardConfig((prev) => {
             const next = { ...prev, imageUrl: reader.result as string };
-            savePostcardConfig(next);
+            savedOk = savePostcardConfig(next);
             return next;
           });
           setPostcardSide('back');
-          showToast('🖼️ Custom postcard image uploaded & saved!');
+          showToast(
+            savedOk
+              ? '🖼️ Custom postcard image uploaded & saved!'
+              : '🖼️ Image applied for this session (too large to save across reloads)',
+          );
         }
       };
       reader.readAsDataURL(file);
@@ -787,7 +1102,11 @@ export default function App() {
   }, []);
 
   const handleResetCurrentSlideText = useCallback(() => {
-    const prefix = `${currentSlide}_`;
+    const targetSlideIdx =
+      songSettings.repeatMode === 'repeat' && isSongSlideIndex(currentSlide)
+        ? SONG_CATALOG[songSettings.repeatedSongId].originalSlideIdx
+        : currentSlide;
+    const prefix = `${targetSlideIdx}_`;
     setTextOverrides((prev) => {
       const next = { ...prev };
       Object.keys(next).forEach((k) => {
@@ -801,7 +1120,7 @@ export default function App() {
       return next;
     });
     showToast(`Reset text on Slide ${currentSlide + 1}!`);
-  }, [currentSlide, showToast]);
+  }, [currentSlide, showToast, songSettings.repeatMode, songSettings.repeatedSongId]);
 
   const handleResetAllCustomText = useCallback(() => {
     setTextOverrides({});
@@ -828,13 +1147,17 @@ export default function App() {
     let nextIdx = currentSlide + 1;
     while (nextIdx < TOTAL_SLIDES && nextDeleted.has(nextIdx)) nextIdx++;
     if (nextIdx < TOTAL_SLIDES) {
+      runSlideTransitionSideEffects(currentSlide, nextIdx);
       setCurrentSlide(nextIdx);
       return;
     }
     let prevIdx = currentSlide - 1;
     while (prevIdx >= 0 && nextDeleted.has(prevIdx)) prevIdx--;
-    if (prevIdx >= 0) setCurrentSlide(prevIdx);
-  }, [currentSlide, deletedSlides, showToast]);
+    if (prevIdx >= 0) {
+      runSlideTransitionSideEffects(currentSlide, prevIdx);
+      setCurrentSlide(prevIdx);
+    }
+  }, [currentSlide, deletedSlides, runSlideTransitionSideEffects, showToast]);
 
   const handleRestoreDeletedSlides = useCallback(() => {
     setDeletedSlides(new Set());
@@ -847,6 +1170,7 @@ export default function App() {
         schoolName: schoolName.trim() || DEFAULT_SCHOOL_NAME,
         textOverrides,
         postcardConfig,
+        songSettings,
         exportedAt: new Date().toISOString(),
       };
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
@@ -862,7 +1186,7 @@ export default function App() {
     } catch {
       showToast('Export failed — please try again');
     }
-  }, [postcardConfig, schoolName, showToast, textOverrides]);
+  }, [postcardConfig, schoolName, showToast, songSettings, textOverrides]);
 
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) {
@@ -877,14 +1201,30 @@ export default function App() {
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       const isEditing =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
       if (isEditing) {
         if (e.key === 'Escape' && notesOpen) setNotesOpen(false);
         return;
       }
-      if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+      if (e.key === 'Escape') {
+        if (menuOpen) setMenuOpen(false);
+        if (notesOpen) setNotesOpen(false);
+        return;
+      }
+      if (menuOpen) return;
+
+      const isInteractiveTarget = Boolean(
+        target?.closest('button, a, select, [role="button"], [tabindex]:not([tabindex="-1"])'),
+      );
+
+      if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !isInteractiveTarget)) {
         e.preventDefault();
         nextSlide();
       } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
@@ -896,9 +1236,6 @@ export default function App() {
         setMenuOpen((o) => !o);
       } else if (e.key.toLowerCase() === 'f') {
         toggleFullscreen();
-      } else if (e.key === 'Escape') {
-        if (menuOpen) setMenuOpen(false);
-        if (notesOpen) setNotesOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -907,32 +1244,54 @@ export default function App() {
 
   // Touch swipe navigation
   const touchStartX = useRef(0);
+  const touchStartY = useRef(0);
+  const touchTracking = useRef(false);
   useEffect(() => {
     const onTouchStart = (e: TouchEvent) => {
-      touchStartX.current = e.changedTouches[0]?.screenX ?? 0;
+      if (menuOpen || notesOpen || e.touches.length !== 1) {
+        touchTracking.current = false;
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('.postcard-draggable, [draggable="true"]'))
+      ) {
+        touchTracking.current = false;
+        return;
+      }
+      touchTracking.current = true;
+      touchStartX.current = e.touches[0].screenX;
+      touchStartY.current = e.touches[0].screenY;
+    };
+    const onTouchCancel = () => {
+      touchTracking.current = false;
     };
     const onTouchEnd = (e: TouchEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-      const delta = (e.changedTouches[0]?.screenX ?? 0) - touchStartX.current;
-      if (Math.abs(delta) > 75) {
-        if (delta < 0) nextSlide();
+      if (!touchTracking.current) return;
+      touchTracking.current = false;
+      if (menuOpen || notesOpen || e.changedTouches.length !== 1) return;
+      const deltaX = e.changedTouches[0].screenX - touchStartX.current;
+      const deltaY = e.changedTouches[0].screenY - touchStartY.current;
+      if (Math.abs(deltaX) > 75 && Math.abs(deltaX) > Math.abs(deltaY) * 1.5) {
+        if (deltaX < 0) nextSlide();
         else prevSlide();
       }
     };
     window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchcancel', onTouchCancel, { passive: true });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
     return () => {
       window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchcancel', onTouchCancel);
       window.removeEventListener('touchend', onTouchEnd);
     };
-  }, [nextSlide, prevSlide]);
+  }, [menuOpen, nextSlide, notesOpen, prevSlide]);
 
-  // Active slide numbering accounting for skipped slides
-  const activeSlidesList = useMemo(
-    () => Array.from({ length: TOTAL_SLIDES }, (_, i) => i).filter((i) => !deletedSlides.has(i)),
-    [deletedSlides],
-  );
   const currentActivePos = Math.max(1, activeSlidesList.indexOf(currentSlide) + 1);
   const activeTotal = Math.max(1, activeSlidesList.length);
   const progressPct = (currentActivePos / activeTotal) * 100;
@@ -940,14 +1299,6 @@ export default function App() {
 
   // Smart Next Button Cue
   const renderNextCue = () => {
-    if (currentSlide === TOTAL_SLIDES - 1) {
-      return (
-        <>
-          <span>Restart</span>
-          <RotateCw className="w-5 h-5" />
-        </>
-      );
-    }
     if (currentSlide === 13) {
       if (!storyCheckSolved[1]) {
         return (
@@ -983,12 +1334,14 @@ export default function App() {
           </>
         );
       }
-      return (
-        <>
-          <span>Reveal!</span>
-          <Wand2 className="w-5 h-5" />
-        </>
-      );
+      if (!deletedSlides.has(18)) {
+        return (
+          <>
+            <span>Reveal!</span>
+            <Wand2 className="w-5 h-5" />
+          </>
+        );
+      }
     }
     if (currentSlide === 19 && reindeerOrder.length < 5) {
       return (
@@ -1019,6 +1372,14 @@ export default function App() {
         <>
           <span>Make Pip Big!</span>
           <Wand2 className="w-5 h-5" />
+        </>
+      );
+    }
+    if (currentSlide >= lastActiveSlide) {
+      return (
+        <>
+          <span>Restart</span>
+          <RotateCw className="w-5 h-5" />
         </>
       );
     }
@@ -1199,12 +1560,21 @@ export default function App() {
         <main className="w-full h-full relative">
           <SlidesDeck
             currentSlide={currentSlide}
+            resetNonce={resetNonce}
             schoolName={displaySchoolName}
             textOverrides={textOverrides}
             pipFound={pipFound}
             pipLockEnabled={pipLockEnabled}
+            allRequiredPipsFound={allRequiredPipsFound}
+            remainingPipCount={remainingPipCount}
             playingSong={playingSong}
             activeLyricLine={activeLyricLine}
+            songPlaybackStatus={songPlaybackStatus}
+            songCurrentPass={songCurrentPass}
+            songAudioMode={songSettings.audioMode}
+            songRepeatMode={songSettings.repeatMode}
+            repeatedSongId={songSettings.repeatedSongId}
+            songRepeatCount={songSettings.repeatCount}
             storyCheckSolved={storyCheckSolved}
             actionActiveIdx={actionActiveIdx}
             usedActions={usedActions}
@@ -1219,9 +1589,14 @@ export default function App() {
             canRepositionPostcard={notesOpen && drawerTab === 'editor'}
             timerSeconds={timerSeconds}
             timerRunning={timerRunning}
+            puzzleTimerSeconds={puzzleTimerSeconds}
+            puzzleTimerRunning={puzzleTimerRunning}
             onNextSlide={nextSlide}
             onPipFound={handlePipFound}
             onPlaySong={handlePlaySong}
+            onPauseSong={handlePauseSong}
+            onResumeSong={handleResumeSong}
+            onRestartSong={handleRestartSong}
             onStopSong={stopSongPlayback}
             onAnswerStoryCheck={handleAnswerStoryCheck}
             onSpinAction={handleSpinAction}
@@ -1230,7 +1605,7 @@ export default function App() {
             onRevealReindeerSlot={handleRevealReindeerSlot}
             onAddNextReindeer={handleAddNextReindeer}
             onResetReindeer={handleResetReindeer}
-            onCheckOddOneOut={(ok) => handleCheckOddOneOut(ok)}
+            onCheckOddOneOut={handleCheckOddOneOut}
             onCheckPattern={(ok) => handleCheckPattern(ok)}
             onOpenFinaleGift={handleOpenFinaleGift}
             onFlipPostcard={() => {
@@ -1242,24 +1617,44 @@ export default function App() {
                 setTimerRunning(false);
                 showToast('Craft timer paused ⏸️');
               } else {
-                if (timerSeconds <= 0) setTimerSeconds(420);
+                if (timerSeconds <= 0) setTimerSeconds(DEFAULT_CRAFT_TIMER_SECONDS);
                 setTimerRunning(true);
                 showToast('Craft timer started ⏱️');
               }
             }}
             onResetTimer={() => {
               setTimerRunning(false);
-              setTimerSeconds(420);
+              setTimerSeconds(DEFAULT_CRAFT_TIMER_SECONDS);
               SoundFX.playClick();
               showToast('Craft timer reset to 07:00');
             }}
             onAdjustTimer={(delta) => {
               SoundFX.playClick();
-              setTimerSeconds((prev) => {
-                const next = Math.max(0, Math.min(3600, prev + delta));
-                if (next === 0) setTimerRunning(false);
-                return next;
-              });
+              const next = Math.max(0, Math.min(3600, timerSeconds + delta));
+              setTimerSeconds(next);
+              if (next === 0 && timerRunning) setTimerRunning(false);
+            }}
+            onTogglePuzzleTimer={() => {
+              if (puzzleTimerRunning) {
+                setPuzzleTimerRunning(false);
+                showToast('Puzzle timer paused ⏸️');
+              } else {
+                if (puzzleTimerSeconds <= 0) setPuzzleTimerSeconds(DEFAULT_PUZZLE_TIMER_SECONDS);
+                setPuzzleTimerRunning(true);
+                showToast('Puzzle timer started ⏱️');
+              }
+            }}
+            onResetPuzzleTimer={() => {
+              setPuzzleTimerRunning(false);
+              setPuzzleTimerSeconds(DEFAULT_PUZZLE_TIMER_SECONDS);
+              SoundFX.playClick();
+              showToast('Puzzle timer reset to 04:00');
+            }}
+            onAdjustPuzzleTimer={(delta) => {
+              SoundFX.playClick();
+              const next = Math.max(0, Math.min(3600, puzzleTimerSeconds + delta));
+              setPuzzleTimerSeconds(next);
+              if (next === 0 && puzzleTimerRunning) setPuzzleTimerRunning(false);
             }}
             onUpdatePostcardText={handleUpdatePostcardText}
             onUpdatePostcardPos={handleUpdatePostcardPos}
@@ -1280,7 +1675,7 @@ export default function App() {
 
         {/* BOTTOM NAVIGATION BAR */}
         <footer className="absolute bottom-3 left-0 right-0 h-[48px] z-30 flex items-center justify-between px-7 pointer-events-none">
-          {currentSlide > 0 ? (
+          {hasPrevActive ? (
             <button
               type="button"
               onClick={prevSlide}
@@ -1294,11 +1689,12 @@ export default function App() {
           )}
 
           <div className="flex items-center gap-2.5 pointer-events-auto">
-            {currentSlide === 15 && actionRound < 5 && (
+            {((currentSlide === 15 && actionRound < 5) ||
+              (currentSlide === 27 && !finaleOpened && pipLockEnabled && !allRequiredPipsFound)) && (
               <button
                 type="button"
                 onClick={skipSlideAction}
-                title="Skip spin actions and move to the next slide"
+                title="Skip current slide action and move to the next slide"
                 className="hud-chip btn-festive px-4 py-2 rounded-2xl font-display font-bold text-lg flex items-center gap-1.5 shadow"
               >
                 <span>Skip</span>
@@ -1338,6 +1734,10 @@ export default function App() {
         sfxEnabled={sfxEnabled}
         musicEnabled={musicEnabled}
         pipLockEnabled={pipLockEnabled}
+        songAudioMode={songSettings.audioMode}
+        songRepeatMode={songSettings.repeatMode}
+        repeatedSongId={songSettings.repeatedSongId}
+        songRepeatCount={songSettings.repeatCount}
         postcardConfig={postcardConfig}
         deletedCount={deletedSlides.size}
         onClose={() => setNotesOpen(false)}
@@ -1368,6 +1768,10 @@ export default function App() {
             return next;
           });
         }}
+        onChangeSongAudioMode={handleChangeSongAudioMode}
+        onChangeSongRepeatMode={handleChangeSongRepeatMode}
+        onChangeRepeatedSongId={handleChangeRepeatedSongId}
+        onChangeSongRepeatCount={handleChangeSongRepeatCount}
         onUpdateSlideText={handleUpdateSlideText}
         onResetCurrentSlideText={handleResetCurrentSlideText}
         onResetAllCustomText={handleResetAllCustomText}
@@ -1382,6 +1786,8 @@ export default function App() {
         currentSlide={currentSlide}
         schoolName={displaySchoolName}
         deletedSlides={deletedSlides}
+        songRepeatMode={songSettings.repeatMode}
+        repeatedSongId={songSettings.repeatedSongId}
         onClose={() => setMenuOpen(false)}
         onSelectSlide={(idx) => goToSlide(idx, idx > currentSlide ? 1 : -1)}
         onRestoreSlide={(idx) => {

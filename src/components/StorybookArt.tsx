@@ -388,9 +388,16 @@ export const SantaCardSvg: React.FC = () => (
   </svg>
 );
 
-export const RudolphCardSvg: React.FC = () => (
+export const RudolphCardSvg: React.FC<{
+  showPip5?: boolean;
+  pip5Found?: boolean;
+  onPipFound?: (id: PipSpotId) => void;
+}> = ({ showPip5 = false, pip5Found = false, onPipFound }) => (
   <svg viewBox="0 0 260 280" className="w-full h-full" role="img" aria-label="Rudolph the Red-Nosed Reindeer">
     <RudolphGroup cx={130} cy={134} scale={0.95} mood="happy" glowingNose={true} />
+    {showPip5 && (
+      <PipPeekHotspot spotId={5} x={198} y={208} scale={0.46} rot={-8} isFound={pip5Found} onPipFound={onPipFound} />
+    )}
   </svg>
 );
 
@@ -918,7 +925,11 @@ export const SunSvg: React.FC = () => (
   </svg>
 );
 
-export const JingleBellsSvg: React.FC = () => {
+export const JingleBellsSvg: React.FC<{
+  showPip5?: boolean;
+  pip5Found?: boolean;
+  onPipFound?: (id: PipSpotId) => void;
+}> = ({ showPip5 = false, pip5Found = false, onPipFound }) => {
   const p = useId().replace(/:/g, '');
   return (
     <svg viewBox="0 0 340 340" className="w-full h-full" role="img" aria-label="Golden Christmas Jingle Bells">
@@ -944,6 +955,9 @@ export const JingleBellsSvg: React.FC = () => {
       </g>
       <text x="46" y="130" fontSize="38" fill="#D62828" className="anim-float">♪</text>
       <text x="270" y="148" fontSize="42" fill="#165B33" className="anim-float">♫</text>
+      {showPip5 && (
+        <PipPeekHotspot spotId={5} x={270} y={34} scale={0.48} rot={10} isFound={pip5Found} onPipFound={onPipFound} />
+      )}
     </svg>
   );
 };

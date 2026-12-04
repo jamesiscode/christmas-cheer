@@ -2,6 +2,21 @@ export type PipSpotId = 1 | 2 | 3 | 4 | 5;
 
 export type SongId = 'jingle' | 'rudolph' | 'wish';
 
+export type SongAudioMode = 'browser' | 'improved' | 'karaoke';
+
+export type SongRepeatMode = 'separate' | 'repeat';
+
+export type SongPlayRepeatCount = 0 | 1 | 2 | 3;
+
+export type SongPlaybackStatus = 'idle' | 'playing' | 'paused';
+
+export interface SongSettings {
+  audioMode: SongAudioMode;
+  repeatMode: SongRepeatMode;
+  repeatedSongId: SongId;
+  repeatCount: SongPlayRepeatCount;
+}
+
 export type DrawerTab = 'guide' | 'editor';
 
 export type PostcardSide = 'front' | 'back';
@@ -11,6 +26,8 @@ export interface PostcardField {
   label: string;
   placeholder: string;
   text: string;
+  color?: string;
+  lineColors?: string[];
   x: number;
   y: number;
   w: number;

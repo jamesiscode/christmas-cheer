@@ -1,12 +1,16 @@
 import React from 'react';
 import { EyeOff, RotateCcw, X } from 'lucide-react';
+import { getResolvedTeacherNote } from '../data/songs';
 import { TEACHER_NOTES } from '../data/teacherNotes';
+import { SongId, SongRepeatMode } from '../types/presentation';
 
 interface SlideNavigatorModalProps {
   isOpen: boolean;
   currentSlide: number;
   schoolName: string;
   deletedSlides: Set<number>;
+  songRepeatMode: SongRepeatMode;
+  repeatedSongId: SongId;
   onClose: () => void;
   onSelectSlide: (idx: number) => void;
   onRestoreSlide: (idx: number) => void;
@@ -18,6 +22,8 @@ export const SlideNavigatorModal: React.FC<SlideNavigatorModalProps> = ({
   currentSlide,
   schoolName,
   deletedSlides,
+  songRepeatMode,
+  repeatedSongId,
   onClose,
   onSelectSlide,
   onRestoreSlide,
@@ -67,12 +73,13 @@ export const SlideNavigatorModal: React.FC<SlideNavigatorModalProps> = ({
         </div>
 
         <div className="p-5 grid grid-cols-2 sm:grid-cols-4 gap-3 overflow-y-auto">
-          {TEACHER_NOTES.map((note, idx) => {
+          {TEACHER_NOTES.map((baseNote, idx) => {
+            const note = getResolvedTeacherNote(idx, songRepeatMode, repeatedSongId);
             const isActive = idx === currentSlide;
             const isDeleted = deletedSlides.has(idx);
             return (
               <div
-                key={note.slideNumber}
+                key={baseNote.slideNumber}
                 className={`rounded-2xl border-2 p-3 transition relative ${
                   isDeleted
                     ? 'border-dashed border-slate-300 bg-slate-100/80 opacity-65'

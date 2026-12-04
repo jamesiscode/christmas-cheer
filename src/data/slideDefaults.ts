@@ -2,14 +2,7 @@ import { SlideEditFieldMeta } from '../types/presentation';
 
 export const SLIDE_EDIT_META: Record<number, SlideEditFieldMeta[]> = {
   0: [
-    { key: '0_0', label: 'Main Title', defaultValue: 'Merry Christmas!' },
-    { key: '0_1', label: 'Subtitle', defaultValue: 'A 40-Minute ESL Storybook Adventure' },
-    {
-      key: '0_2',
-      label: 'Welcome Message',
-      defaultValue: 'Songs, Rudolph’s Story, Freeze Dance, Quizzes, Puzzles, Sneaky Pip Hide-and-Seek & a Postcard Craft!',
-      multiline: true,
-    },
+    { key: '0_0', label: 'Main Title', defaultValue: 'A Christmas Adventure' },
   ],
   1: [
     { key: '1_0', label: 'Slide Heading', defaultValue: 'Today’s Christmas Adventure!' },
@@ -304,7 +297,14 @@ export function getSlideText(
   slideIdx: number,
   fieldKey: string,
 ): string {
-  if (fieldKey in overrides) return overrides[fieldKey];
+  if (
+    overrides &&
+    typeof overrides === 'object' &&
+    Object.prototype.hasOwnProperty.call(overrides, fieldKey) &&
+    typeof overrides[fieldKey] === 'string'
+  ) {
+    return overrides[fieldKey];
+  }
   const fields = SLIDE_EDIT_META[slideIdx] || [];
   const found = fields.find((f) => f.key === fieldKey);
   return found ? found.defaultValue : '';

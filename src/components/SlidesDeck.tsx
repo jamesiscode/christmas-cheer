@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bell,
@@ -7,7 +7,6 @@ import {
   Cloud,
   Eye,
   Frown,
-  Gift,
   Hand,
   Heart,
   HeartHandshake,
@@ -20,6 +19,7 @@ import {
   Megaphone,
   Music,
   Palette,
+  Pause,
   Pencil,
   PersonStanding,
   Play,
@@ -38,6 +38,7 @@ import {
   Wind,
 } from 'lucide-react';
 import { getSlideText } from '../data/slideDefaults';
+import { resolveSlideSongId, SONG_CATALOG } from '../data/songs';
 import { PIP_SPOTS } from '../data/teacherNotes';
 import {
   MagicMode,
@@ -45,8 +46,13 @@ import {
   PostcardConfig,
   PostcardField,
   PostcardSide,
+  SongAudioMode,
   SongId,
+  SongPlaybackStatus,
+  SongPlayRepeatCount,
+  SongRepeatMode,
 } from '../types/presentation';
+import { CountdownTimer } from './CountdownTimer';
 import { PostcardWorkshop } from './PostcardWorkshop';
 import { SnowLayer } from './SnowLayer';
 import {
@@ -68,12 +74,21 @@ import {
 
 export interface SlidesDeckProps {
   currentSlide: number;
+  resetNonce: number;
   schoolName: string;
   textOverrides: Record<string, string>;
   pipFound: Set<PipSpotId>;
   pipLockEnabled: boolean;
+  allRequiredPipsFound: boolean;
+  remainingPipCount: number;
   playingSong: SongId | null;
   activeLyricLine: number | null;
+  songPlaybackStatus: SongPlaybackStatus;
+  songCurrentPass: number | null;
+  songAudioMode: SongAudioMode;
+  songRepeatMode: SongRepeatMode;
+  repeatedSongId: SongId;
+  songRepeatCount: SongPlayRepeatCount;
   storyCheckSolved: { 1: boolean; 2: boolean };
   actionActiveIdx: number | null;
   usedActions: number[];
@@ -88,9 +103,14 @@ export interface SlidesDeckProps {
   canRepositionPostcard: boolean;
   timerSeconds: number;
   timerRunning: boolean;
+  puzzleTimerSeconds: number;
+  puzzleTimerRunning: boolean;
   onNextSlide: () => void;
   onPipFound: (spotId: PipSpotId) => void;
   onPlaySong: (songId: SongId) => void;
+  onPauseSong: () => void;
+  onResumeSong: () => void;
+  onRestartSong: () => void;
   onStopSong: () => void;
   onAnswerStoryCheck: (qNum: 1 | 2, isCorrect: boolean) => void;
   onSpinAction: () => void;
@@ -99,14 +119,21 @@ export interface SlidesDeckProps {
   onRevealReindeerSlot: (num: number) => void;
   onAddNextReindeer: () => void;
   onResetReindeer: () => void;
-  onCheckOddOneOut: (isCorrect: boolean, label: string) => void;
+  onCheckOddOneOut: (isCorrect: boolean) => void;
   onCheckPattern: (isCorrect: boolean) => void;
   onOpenFinaleGift: () => void;
   onFlipPostcard: () => void;
   onToggleTimer: () => void;
   onResetTimer: () => void;
   onAdjustTimer: (deltaSeconds: number) => void;
-  onUpdatePostcardText: (id: PostcardField['id'], text: string) => void;
+  onTogglePuzzleTimer: () => void;
+  onResetPuzzleTimer: () => void;
+  onAdjustPuzzleTimer: (deltaSeconds: number) => void;
+  onUpdatePostcardText: (
+    id: PostcardField['id'],
+    text: string,
+    colorOpts?: { color?: string; lineColors?: string[] },
+  ) => void;
   onUpdatePostcardPos: (id: PostcardField['id'], x: number, y: number) => void;
   onClearPostcardFields: () => void;
   onCelebration: (count?: number) => void;
@@ -126,12 +153,21 @@ const ACTION_CARDS = [
 export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
   const {
     currentSlide,
+    resetNonce,
     schoolName,
     textOverrides,
     pipFound,
     pipLockEnabled,
+    allRequiredPipsFound,
+    remainingPipCount,
     playingSong,
     activeLyricLine,
+    songPlaybackStatus,
+    songCurrentPass,
+    songAudioMode,
+    songRepeatMode,
+    repeatedSongId,
+    songRepeatCount,
     storyCheckSolved,
     actionActiveIdx,
     usedActions,
@@ -154,7 +190,229 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
   const [patternWrong, setPatternWrong] = useState(false);
   const [patternMsg, setPatternMsg] = useState<string>('');
 
+  const popTimerRef = useRef<number | null>(null);
+  const wrongTimersRef = useRef<Record<string, number>>({});
+
+  const clearTransientTimers = () => {
+    if (popTimerRef.current !== null) {
+      window.clearTimeout(popTimerRef.current);
+      popTimerRef.current = null;
+    }
+    Object.values(wrongTimersRef.current).forEach((id) => window.clearTimeout(id));
+    wrongTimersRef.current = {};
+  };
+
+  useEffect(() => {
+    return () => {
+      clearTransientTimers();
+    };
+  }, []);
+
+  useEffect(() => {
+    clearTransientTimers();
+    setPhonicsPopIdx(null);
+    setMovePopIdx(null);
+    setStoryWrong({ 1: false, 2: false });
+    setStoryMsg({ 1: '', 2: '' });
+    setOddWrongId(null);
+    setOddMsg('');
+    setPatternWrong(false);
+    setPatternMsg('');
+  }, [currentSlide, resetNonce]);
+
+  const scheduleWrongTimer = (key: string, fn: () => void, ms = 480) => {
+    if (wrongTimersRef.current[key]) {
+      window.clearTimeout(wrongTimersRef.current[key]);
+    }
+    wrongTimersRef.current[key] = window.setTimeout(() => {
+      delete wrongTimersRef.current[key];
+      fn();
+    }, ms);
+  };
+
   const t = (key: string) => getSlideText(textOverrides, currentSlide, key);
+
+  const renderSongSlide = (slideIdx: 4 | 12 | 26) => {
+    const effectiveSongId = resolveSlideSongId(slideIdx, songRepeatMode, repeatedSongId);
+    const songMeta = SONG_CATALOG[effectiveSongId];
+    const isThisSongActive = playingSong === effectiveSongId && songPlaybackStatus !== 'idle';
+    const isPlaying = isThisSongActive && songPlaybackStatus === 'playing';
+    const isPaused = isThisSongActive && songPlaybackStatus === 'paused';
+    const isCountIn = isPlaying && activeLyricLine === 0;
+    const totalPasses = songRepeatCount + 1;
+    const roundNum = slideIdx === 4 ? 1 : slideIdx === 12 ? 2 : 3;
+
+    const slideBadge =
+      songRepeatMode === 'repeat'
+        ? roundNum === 1
+          ? `Practice Song (1/3) • ${songMeta.badgeText}`
+          : roundNum === 2
+            ? `Practice Song (2/3) • Repeat & Sing!`
+            : `Practice Song (3/3) • Families Sing Along!`
+        : `Song ${roundNum} • ${songMeta.badgeText}`;
+
+    const songTitle = getSlideText(textOverrides, songMeta.originalSlideIdx, songMeta.titleKey);
+    const actionTip = getSlideText(textOverrides, songMeta.originalSlideIdx, songMeta.tipKey);
+    const lyricFontClass =
+      effectiveSongId === 'jingle'
+        ? 'text-[32px] space-y-2.5'
+        : effectiveSongId === 'rudolph'
+          ? 'text-[30px] space-y-3'
+          : 'text-[31px] space-y-3';
+
+    const TipIcon =
+      songMeta.tipIcon === 'bell' ? Bell : songMeta.tipIcon === 'hand' ? Hand : Sparkles;
+
+    const showPip5OnSlide = slideIdx === 26;
+
+    return (
+      <section className="slide-container">
+        <div className="flex items-center justify-between mb-3 gap-4">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-sm font-extrabold uppercase tracking-wider text-[#D62828]">
+                {slideBadge}
+              </span>
+              {songRepeatMode === 'repeat' && (
+                <span className="text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-100 text-[#B45309] border border-amber-300/70">
+                  Same Song Practice
+                </span>
+              )}
+              {songAudioMode === 'improved' && (
+                <span className="text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-100 text-[#165B33] border border-emerald-300/70">
+                  Ensemble Audio
+                </span>
+              )}
+              {totalPasses > 1 && (
+                <span className="text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-red-100 text-[#D62828] border border-red-200">
+                  {isThisSongActive && songCurrentPass
+                    ? `Sing ${songCurrentPass} / ${totalPasses}`
+                    : `Plays ${totalPasses}×`}
+                </span>
+              )}
+            </div>
+            <h2 className="anim-up font-display text-[42px] font-bold text-[#165B33] leading-tight">
+              {songTitle}
+            </h2>
+          </div>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {isCountIn && (
+              <span className="px-3.5 py-2 rounded-2xl bg-amber-100 border border-amber-300 text-[#B45309] font-display text-lg font-bold animate-pulse">
+                Ready… 1, 2, Sing!
+              </span>
+            )}
+            {isPaused && (
+              <span className="px-3 py-2 rounded-2xl bg-amber-100 border border-amber-300 text-[#B45309] font-display text-base font-bold">
+                Paused
+              </span>
+            )}
+            {!isThisSongActive ? (
+              <button
+                type="button"
+                onClick={() => props.onPlaySong(effectiveSongId)}
+                className="btn-festive px-6 py-3 rounded-2xl font-display text-xl font-bold shadow-md flex items-center gap-2 bg-[#D62828] text-white"
+              >
+                <Music className="w-5 h-5" />
+                <span>Play Melody &amp; Sing!</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={isPlaying ? props.onPauseSong : props.onResumeSong}
+                  className={`btn-festive px-4 py-3 rounded-2xl font-display text-lg font-bold shadow-md flex items-center gap-1.5 ${
+                    isPlaying ? 'bg-[#D97706] text-white' : 'bg-[#165B33] text-white'
+                  }`}
+                >
+                  {isPlaying ? (
+                    <>
+                      <Pause className="w-5 h-5 fill-current" />
+                      <span>Pause</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-5 h-5 fill-current" />
+                      <span>Resume</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={props.onRestartSong}
+                  title="Restart song from beginning"
+                  className="btn-festive px-4 py-3 rounded-2xl font-display text-lg font-bold shadow-md flex items-center gap-1.5 bg-white text-[#165B33] border-2 border-[#165B33]/25 hover:bg-emerald-50"
+                >
+                  <RotateCcw className="w-5 h-5" />
+                  <span>Restart</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={props.onStopSong}
+                  title="Stop song"
+                  className="btn-festive px-4 py-3 rounded-2xl font-display text-lg font-bold shadow-md flex items-center gap-1.5 bg-[#D62828] text-white"
+                >
+                  <Square className="w-4 h-4 fill-current" />
+                  <span>Stop</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="flex-1 flex items-center gap-8">
+          <div
+            className={`anim-up delay-1 flex-[0.8] h-[440px] rounded-3xl p-5 flex flex-col items-center justify-center border-2 ${songMeta.cardBorder}`}
+            style={{ backgroundColor: songMeta.cardBg }}
+          >
+            <div className={effectiveSongId === 'wish' ? 'w-full h-[350px]' : 'w-72 h-72'}>
+              {effectiveSongId === 'jingle' && (
+                <JingleBellsSvg
+                  showPip5={showPip5OnSlide}
+                  pip5Found={pipFound.has(5)}
+                  onPipFound={props.onPipFound}
+                />
+              )}
+              {effectiveSongId === 'rudolph' && (
+                <RudolphCardSvg
+                  showPip5={showPip5OnSlide}
+                  pip5Found={pipFound.has(5)}
+                  onPipFound={props.onPipFound}
+                />
+              )}
+              {effectiveSongId === 'wish' && (
+                <CarolersSvg pip5Found={pipFound.has(5)} onPipFound={props.onPipFound} />
+              )}
+            </div>
+            <p
+              className={`mt-2 px-4 py-1.5 rounded-full bg-white font-extrabold text-base shadow-sm flex items-center gap-1.5 ${songMeta.tipTextColor}`}
+            >
+              <TipIcon
+                className={`w-4 h-4 ${songMeta.tipIcon === 'sparkles' ? 'text-amber-500' : ''}`}
+              />
+              <span>{actionTip}</span>
+            </p>
+          </div>
+          <div
+            className={`anim-up delay-2 flex-[1.2] bg-[#F5EFE6] rounded-3xl p-7 font-display font-bold text-[#1C2A22] ${lyricFontClass}`}
+          >
+            {songMeta.lyricKeys.map((k, idx) => {
+              const isLastHighlight =
+                songMeta.lastLineHighlight && idx === songMeta.lyricKeys.length - 1;
+              return (
+                <p
+                  key={k}
+                  className={`lyric-line ${isLastHighlight ? 'text-[#D62828]' : ''} ${
+                    isThisSongActive && activeLyricLine === idx + 1 ? 'karaoke-active' : ''
+                  }`}
+                >
+                  {getSlideText(textOverrides, songMeta.originalSlideIdx, k)}
+                </p>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+    );
+  };
 
   // Render active slide cleanly by index (0..28)
   switch (currentSlide) {
@@ -164,21 +422,15 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
         <section className="slide-container dark-ground">
           <SnowLayer count={26} />
           <div className="flex-1 flex items-center justify-between gap-10 relative z-10">
-            <div className="flex-[1.15] space-y-5">
+            <div className="flex-[1.25] space-y-6">
               <div className="anim-up inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-400/20 border border-amber-300/50 text-amber-200 font-extrabold text-sm tracking-wide">
                 <Sparkles className="w-4 h-4" />
                 <span>{schoolName} • Open Day</span>
               </div>
-              <h1 className="anim-up delay-1 font-display text-[72px] leading-[1.02] font-bold text-[#FFFDF7] drop-shadow">
+              <h1 className="anim-up delay-1 font-display text-[54px] leading-[1.08] font-bold text-[#FFFDF7] drop-shadow">
                 {t('0_0')}
               </h1>
-              <p className="anim-up delay-2 font-display text-[32px] font-semibold text-amber-300">
-                {t('0_1')}
-              </p>
-              <p className="anim-up delay-3 text-[21px] text-emerald-100 font-bold max-w-xl leading-snug">
-                {t('0_2')}
-              </p>
-              <div className="anim-up delay-4 pt-3 flex items-center gap-4">
+              <div className="anim-up delay-2 pt-3 flex items-center gap-4">
                 <button
                   type="button"
                   onClick={props.onNextSlide}
@@ -197,8 +449,8 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
                 </button>
               </div>
             </div>
-            <div className="anim-up delay-2 flex-[0.85] flex items-center justify-center">
-              <div className="w-[410px] h-[410px] rounded-full bg-white/10 border-4 border-amber-300/35 p-5 flex items-center justify-center anim-float shadow-2xl">
+            <div className="anim-up delay-2 flex-[0.75] flex items-center justify-center">
+              <div className="w-[400px] h-[400px] rounded-full bg-white/10 border-4 border-amber-300/35 p-5 flex items-center justify-center anim-float shadow-2xl">
                 <RudolphCardSvg />
               </div>
             </div>
@@ -223,29 +475,37 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
           </h2>
           <p className="anim-up delay-1 text-[21px] font-bold text-[#4A5D52] mb-6">{t('1_1')}</p>
           <div className="flex-1 grid grid-cols-3 gap-5">
-            {stops.map(({ Icon, color, bg, num, tKey, dKey }, i) => (
-              <div
-                key={num}
-                className={`anim-up delay-${(i % 4) + 1} rounded-3xl p-5 flex items-center gap-4 border-2 border-black/5 shadow-sm`}
-                style={{ background: bg }}
-              >
+            {stops.map(({ Icon, color, bg, num, tKey, dKey }, i) => {
+              const hasCustomStop1Desc =
+                dKey === '1_3' && Object.prototype.hasOwnProperty.call(textOverrides, '1_3');
+              const stopDesc =
+                dKey === '1_3' && !hasCustomStop1Desc && songRepeatMode === 'repeat'
+                  ? SONG_CATALOG[repeatedSongId].scheduleStopDesc
+                  : t(dKey);
+              return (
                 <div
-                  className="w-16 h-16 rounded-2xl text-white flex items-center justify-center shadow shrink-0"
-                  style={{ background: color }}
+                  key={num}
+                  className={`anim-up delay-${(i % 4) + 1} rounded-3xl p-5 flex items-center gap-4 border-2 border-black/5 shadow-sm`}
+                  style={{ background: bg }}
                 >
-                  <Icon className="w-8 h-8" />
+                  <div
+                    className="w-16 h-16 rounded-2xl text-white flex items-center justify-center shadow shrink-0"
+                    style={{ background: color }}
+                  >
+                    <Icon className="w-8 h-8" />
+                  </div>
+                  <div>
+                    <span className="text-xs font-extrabold uppercase tracking-wider" style={{ color }}>
+                      Stop {num}
+                    </span>
+                    <h3 className="font-display text-[26px] font-bold text-[#1C2A22] leading-tight">
+                      {t(tKey)}
+                    </h3>
+                    <p className="text-[16px] font-bold text-[#4A5D52]">{stopDesc}</p>
+                  </div>
                 </div>
-                <div>
-                  <span className="text-xs font-extrabold uppercase tracking-wider" style={{ color }}>
-                    Stop {num}
-                  </span>
-                  <h3 className="font-display text-[26px] font-bold text-[#1C2A22] leading-tight">
-                    {t(tKey)}
-                  </h3>
-                  <p className="text-[16px] font-bold text-[#4A5D52]">{t(dKey)}</p>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       );
@@ -355,36 +615,40 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
             {cards.map((c, i) => (
               <div
                 key={c.letter}
-                role="button"
-                tabIndex={0}
-                onClick={() => {
-                  props.onPlaySound('success');
-                  setPhonicsPopIdx(i);
-                  window.setTimeout(() => setPhonicsPopIdx(null), 450);
-                  props.onToast(`${c.letter} — ${c.sound} — ${t(c.wKey)}!`);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    props.onPlaySound('success');
-                    props.onToast(`${c.letter} — ${c.sound} — ${t(c.wKey)}!`);
-                  }
-                }}
-                className={`anim-up delay-${i + 1} btn-festive rounded-3xl p-4 flex flex-col items-center justify-between border-2 border-black/5 shadow-sm text-center ${
+                className={`relative anim-up delay-${i + 1} btn-festive rounded-3xl p-4 flex flex-col items-center justify-between border-2 border-black/5 shadow-sm text-center ${
                   phonicsPopIdx === i ? 'scale-105 border-amber-400' : ''
                 }`}
                 style={{ background: c.bg }}
               >
-                <div className="flex items-baseline gap-2">
+                <button
+                  type="button"
+                  aria-label={`${c.letter}, ${c.sound}, ${t(c.wKey)}`}
+                  onClick={() => {
+                    props.onPlaySound('success');
+                    setPhonicsPopIdx(i);
+                    if (popTimerRef.current !== null) window.clearTimeout(popTimerRef.current);
+                    popTimerRef.current = window.setTimeout(() => {
+                      popTimerRef.current = null;
+                      setPhonicsPopIdx(null);
+                    }, 450);
+                    props.onToast(`${c.letter} — ${c.sound} — ${t(c.wKey)}!`);
+                  }}
+                  className="absolute inset-0 rounded-3xl cursor-pointer z-0 focus:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+                />
+                <div className="relative z-10 pointer-events-none flex items-baseline gap-2">
                   <span className="font-display text-[52px] font-bold leading-none" style={{ color: c.color }}>
                     {c.letter}
                   </span>
                   <span className="text-lg font-extrabold text-[#4A5D52]">{c.sound}</span>
                 </div>
-                <div className="w-44 h-44 bg-white rounded-2xl p-2 flex items-center justify-center shadow-inner my-2">
+                <div
+                  className={`relative w-44 h-44 bg-white rounded-2xl p-2 flex items-center justify-center shadow-inner my-2 ${
+                    c.letter === 'Tt' ? 'z-20 pointer-events-auto' : 'z-10 pointer-events-none'
+                  }`}
+                >
                   {c.art}
                 </div>
-                <div>
+                <div className="relative z-10 pointer-events-none">
                   <h3 className="font-display text-[30px] font-bold text-[#1C2A22]">{t(c.wKey)}</h3>
                   <p className="text-[16px] font-extrabold text-[#4A5D52] mt-0.5">{t(c.aKey)}</p>
                 </div>
@@ -395,55 +659,9 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
       );
     }
 
-    /* 5. SONG 1 — JINGLE BELLS */
-    case 4: {
-      const isPlaying = playingSong === 'jingle';
-      return (
-        <section className="slide-container">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <span className="text-sm font-extrabold uppercase tracking-wider text-[#D62828]">
-                Song 1 • Sing &amp; Shake!
-              </span>
-              <h2 className="anim-up font-display text-[44px] font-bold text-[#165B33] leading-tight">
-                {t('4_0')}
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => (isPlaying ? props.onStopSong() : props.onPlaySong('jingle'))}
-              className={`btn-festive px-6 py-3 rounded-2xl font-display text-xl font-bold shadow-md flex items-center gap-2 ${
-                isPlaying ? 'bg-[#165B33] text-white' : 'bg-[#D62828] text-white'
-              }`}
-            >
-              {isPlaying ? <Square className="w-5 h-5 fill-current" /> : <Music className="w-5 h-5" />}
-              <span>{isPlaying ? 'Stop Song' : 'Play Melody & Sing!'}</span>
-            </button>
-          </div>
-          <div className="flex-1 flex items-center gap-8">
-            <div className="anim-up delay-1 flex-[0.78] h-[440px] bg-[#FFFBEB] rounded-3xl p-6 flex flex-col items-center justify-center border-2 border-amber-200">
-              <div className="w-72 h-72">
-                <JingleBellsSvg />
-              </div>
-              <p className="mt-3 px-4 py-1.5 rounded-full bg-white text-[#B45309] font-extrabold text-base shadow-sm flex items-center gap-1.5">
-                <Bell className="w-4 h-4" />
-                <span>{t('4_1')}</span>
-              </p>
-            </div>
-            <div className="anim-up delay-2 flex-[1.22] bg-[#F5EFE6] rounded-3xl p-7 space-y-2.5 font-display text-[32px] font-bold text-[#1C2A22]">
-              {['4_2', '4_3', '4_4', '4_5', '4_6'].map((k, idx) => (
-                <p
-                  key={k}
-                  className={`lyric-line ${isPlaying && activeLyricLine === idx + 1 ? 'karaoke-active' : ''}`}
-                >
-                  {t(k)}
-                </p>
-              ))}
-            </div>
-          </div>
-        </section>
-      );
-    }
+    /* 5. SONG 1 */
+    case 4:
+      return renderSongSlide(4);
 
     /* 6. MOVE BREAK 1 — SLEIGH STRETCH */
     case 5: {
@@ -468,7 +686,11 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
                 onClick={() => {
                   props.onPlaySound('success');
                   setMovePopIdx(i);
-                  window.setTimeout(() => setMovePopIdx(null), 450);
+                  if (popTimerRef.current !== null) window.clearTimeout(popTimerRef.current);
+                  popTimerRef.current = window.setTimeout(() => {
+                    popTimerRef.current = null;
+                    setMovePopIdx(null);
+                  }, 450);
                 }}
                 className={`anim-up delay-${i + 1} btn-festive rounded-3xl p-7 flex flex-col items-center justify-center text-center border-2 border-black/5 shadow-sm ${
                   movePopIdx === i ? 'scale-105 border-amber-400' : ''
@@ -695,57 +917,9 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
         </section>
       );
 
-    /* 13. SONG 2 — RUDOLPH */
-    case 12: {
-      const isPlaying = playingSong === 'rudolph';
-      return (
-        <section className="slide-container">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <span className="text-sm font-extrabold uppercase tracking-wider text-[#D62828]">
-                Song 2 • Tap Your Nose!
-              </span>
-              <h2 className="anim-up font-display text-[42px] font-bold text-[#165B33] leading-tight">
-                {t('12_0')}
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => (isPlaying ? props.onStopSong() : props.onPlaySong('rudolph'))}
-              className={`btn-festive px-6 py-3 rounded-2xl font-display text-xl font-bold shadow-md flex items-center gap-2 ${
-                isPlaying ? 'bg-[#165B33] text-white' : 'bg-[#D62828] text-white'
-              }`}
-            >
-              {isPlaying ? <Square className="w-5 h-5 fill-current" /> : <Music className="w-5 h-5" />}
-              <span>{isPlaying ? 'Stop Song' : 'Play Melody & Sing!'}</span>
-            </button>
-          </div>
-          <div className="flex-1 flex items-center gap-8">
-            <div className="anim-up delay-1 flex-[0.76] h-[440px] bg-[#FEF2F2] rounded-3xl p-5 flex flex-col items-center justify-center border-2 border-red-200">
-              <div className="w-72 h-72">
-                <RudolphCardSvg />
-              </div>
-              <p className="mt-2 px-4 py-1.5 rounded-full bg-white text-[#D62828] font-extrabold text-base shadow-sm flex items-center gap-1.5">
-                <Hand className="w-4 h-4" />
-                <span>{t('12_1')}</span>
-              </p>
-            </div>
-            <div className="anim-up delay-2 flex-[1.24] bg-[#F5EFE6] rounded-3xl p-7 space-y-3 font-display text-[30px] font-bold text-[#1C2A22]">
-              {['12_2', '12_3', '12_4', '12_5'].map((k, idx) => (
-                <p
-                  key={k}
-                  className={`lyric-line ${idx === 3 ? 'text-[#D62828]' : ''} ${
-                    isPlaying && activeLyricLine === idx + 1 ? 'karaoke-active' : ''
-                  }`}
-                >
-                  {t(k)}
-                </p>
-              ))}
-            </div>
-          </div>
-        </section>
-      );
-    }
+    /* 13. SONG 2 */
+    case 12:
+      return renderSongSlide(12);
 
     /* 14. QUICK STORY CHECK */
     case 13:
@@ -765,10 +939,11 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
                 <button
                   type="button"
                   onClick={() => {
+                    if (storyCheckSolved[1]) return;
                     props.onAnswerStoryCheck(1, false);
                     setStoryWrong((p) => ({ ...p, 1: true }));
                     setStoryMsg((p) => ({ ...p, 1: 'Good try! Think about the end of the story!' }));
-                    window.setTimeout(() => setStoryWrong((p) => ({ ...p, 1: false })), 480);
+                    scheduleWrongTimer('story1', () => setStoryWrong((p) => ({ ...p, 1: false })));
                   }}
                   className={`btn-festive bg-white rounded-2xl p-4 flex flex-col items-center justify-center border-2 border-transparent ${
                     storyWrong[1] ? 'anim-wiggle border-red-300' : ''
@@ -818,10 +993,11 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
                 <button
                   type="button"
                   onClick={() => {
+                    if (storyCheckSolved[2]) return;
                     props.onAnswerStoryCheck(2, false);
                     setStoryWrong((p) => ({ ...p, 2: true }));
                     setStoryMsg((p) => ({ ...p, 2: 'Good try! Think about the end of the story!' }));
-                    window.setTimeout(() => setStoryWrong((p) => ({ ...p, 2: false })), 480);
+                    scheduleWrongTimer('story2', () => setStoryWrong((p) => ({ ...p, 2: false })));
                   }}
                   className={`btn-festive bg-white rounded-2xl p-4 flex flex-col items-center justify-center border-2 border-transparent ${
                     storyWrong[2] ? 'anim-wiggle border-red-300' : ''
@@ -1184,13 +1360,14 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
                   key={opt.id}
                   type="button"
                   onClick={() => {
-                    props.onCheckOddOneOut(opt.correct, label);
+                    if (oddSolved && !opt.correct) return;
+                    props.onCheckOddOneOut(opt.correct);
                     if (opt.correct) {
                       setOddMsg('⭐ YES! Hot Sun is for Summer — Snowman, Tree & Gift are for Winter Christmas!');
                     } else {
                       setOddWrongId(opt.id);
                       setOddMsg(`Hmm, ${label} belongs to Christmas! Look closely — which one is HOT?`);
-                      window.setTimeout(() => setOddWrongId(null), 480);
+                      scheduleWrongTimer('odd', () => setOddWrongId(null));
                     }
                   }}
                   className={`anim-up delay-${i + 1} btn-festive rounded-3xl p-5 flex flex-col items-center justify-between border-4 text-center ${
@@ -1269,10 +1446,11 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
               <button
                 type="button"
                 onClick={() => {
+                  if (patternSolved) return;
                   props.onCheckPattern(false);
                   setPatternWrong(true);
                   setPatternMsg('Nice try! Chant the pattern again: Tree, Gift, Tree, Gift…');
-                  window.setTimeout(() => setPatternWrong(false), 480);
+                  scheduleWrongTimer('pattern', () => setPatternWrong(false));
                 }}
                 className={`btn-festive bg-[#F5EFE6] border-[3px] border-amber-300 rounded-2xl px-8 py-4 flex items-center gap-4 shadow ${
                   patternWrong ? 'anim-wiggle' : ''
@@ -1295,7 +1473,7 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
     case 22:
       return (
         <section className="slide-container">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center justify-between mb-3 gap-3">
             <div>
               <span className="text-sm font-extrabold uppercase tracking-wider text-[#D62828]">
                 Teamwork • Problem Solving
@@ -1304,9 +1482,19 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
                 {t('22_0')}
               </h2>
             </div>
-            <span className="inline-block px-4 py-1.5 rounded-full bg-amber-100 text-amber-800 font-extrabold text-sm uppercase tracking-wider">
-              Work Together!
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="inline-block px-4 py-1.5 rounded-full bg-amber-100 text-amber-800 font-extrabold text-sm uppercase tracking-wider">
+                Work Together!
+              </span>
+              <CountdownTimer
+                seconds={props.puzzleTimerSeconds}
+                running={props.puzzleTimerRunning}
+                onToggle={props.onTogglePuzzleTimer}
+                onReset={props.onResetPuzzleTimer}
+                onAdjust={props.onAdjustPuzzleTimer}
+                resetTitle="Reset 4:00 Timer"
+              />
+            </div>
           </div>
           <div className="flex-1 flex items-center gap-10">
             <div className="anim-up flex-[1.1] h-[440px] rounded-3xl bg-[#EEF5F0] border-2 border-emerald-200 p-5 flex items-center justify-center shadow-lg">
@@ -1432,62 +1620,13 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
         />
       );
 
-    /* 27. SONG 3 — WE WISH YOU A MERRY CHRISTMAS (PIP SPOT #5) */
-    case 26: {
-      const isPlaying = playingSong === 'wish';
-      return (
-        <section className="slide-container">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <span className="text-sm font-extrabold uppercase tracking-wider text-[#D62828]">
-                Song 3 • Families Sing Along!
-              </span>
-              <h2 className="anim-up font-display text-[42px] font-bold text-[#165B33] leading-tight">
-                {t('26_0')}
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => (isPlaying ? props.onStopSong() : props.onPlaySong('wish'))}
-              className={`btn-festive px-6 py-3 rounded-2xl font-display text-xl font-bold shadow-md flex items-center gap-2 ${
-                isPlaying ? 'bg-[#165B33] text-white' : 'bg-[#D62828] text-white'
-              }`}
-            >
-              {isPlaying ? <Square className="w-5 h-5 fill-current" /> : <Music className="w-5 h-5" />}
-              <span>{isPlaying ? 'Stop Song' : 'Play Melody & Sing!'}</span>
-            </button>
-          </div>
-          <div className="flex-1 flex items-center gap-8">
-            <div className="anim-up delay-1 flex-[0.82] h-[440px] bg-[#EEF5F0] rounded-3xl p-4 flex flex-col items-center justify-center border-2 border-emerald-200">
-              <div className="w-full h-[350px]">
-                <CarolersSvg pip5Found={pipFound.has(5)} onPipFound={props.onPipFound} />
-              </div>
-              <p className="mt-2 px-4 py-1 rounded-full bg-white text-[#165B33] font-extrabold text-base shadow-sm flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-amber-500" />
-                <span>{t('26_1')}</span>
-              </p>
-            </div>
-            <div className="anim-up delay-2 flex-[1.18] bg-[#F5EFE6] rounded-3xl p-7 space-y-3 font-display text-[31px] font-bold text-[#1C2A22]">
-              {['26_2', '26_3', '26_4', '26_5'].map((k, idx) => (
-                <p
-                  key={k}
-                  className={`lyric-line ${idx === 3 ? 'text-[#D62828]' : ''} ${
-                    isPlaying && activeLyricLine === idx + 1 ? 'karaoke-active' : ''
-                  }`}
-                >
-                  {t(k)}
-                </p>
-              ))}
-            </div>
-          </div>
-        </section>
-      );
-    }
+    /* 27. SONG 3 (PIP SPOT #5) */
+    case 26:
+      return renderSongSlide(26);
 
     /* 28. BIG FINALE: PIP IS BIG AGAIN! */
     case 27: {
-      const foundCount = pipFound.size;
-      const unlocked = foundCount >= 5 || !pipLockEnabled;
+      const unlocked = allRequiredPipsFound || !pipLockEnabled;
       return (
         <section className="slide-container">
           <div className="flex items-center justify-between mb-3">
@@ -1513,7 +1652,7 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
                 <p className="px-4 py-2 rounded-xl bg-amber-100 text-amber-900 font-extrabold text-sm flex items-center gap-1.5">
                   <Lock className="w-4 h-4" />
                   <span>
-                    Find {5 - foundCount} more Pip{5 - foundCount === 1 ? '' : 's'} first!
+                    Find {remainingPipCount} more Pip{remainingPipCount === 1 ? '' : 's'} first!
                   </span>
                 </p>
               ) : (
