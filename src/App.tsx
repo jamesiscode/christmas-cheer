@@ -54,17 +54,18 @@ import {
   SongRepeatMode,
   SongSettings,
 } from './types/presentation';
-import { SoundFX } from './utils/soundFx';
+import { clampSongTempo, SoundFX } from './utils/soundFx';
 
 const TOTAL_SLIDES = TEACHER_NOTES.length; // 29
 const DEFAULT_CRAFT_TIMER_SECONDS = 420; // 7 minutes (Slide 26 Postcard)
 const DEFAULT_PUZZLE_TIMER_SECONDS = 240; // 4 minutes (Slide 23 Puzzle)
 
 const DEFAULT_SONG_SETTINGS: SongSettings = {
-  audioMode: 'improved',
+  audioMode: 'soundfont',
   repeatMode: 'separate',
   repeatedSongId: 'jingle',
   repeatCount: 1, // Default: repeats 1x (total of 2 playthroughs)
+  tempo: 0.95,
 };
 
 function loadInitialSongSettings(): SongSettings {
@@ -74,9 +75,13 @@ function loadInitialSongSettings(): SongSettings {
     const parsed = JSON.parse(raw) as Partial<SongSettings> | null;
     if (!parsed || typeof parsed !== 'object') return DEFAULT_SONG_SETTINGS;
     const audioMode: SongAudioMode =
-      parsed.audioMode === 'improved' || parsed.audioMode === 'browser'
+      parsed.audioMode === 'soundfont' ||
+      parsed.audioMode === 'improved' ||
+      parsed.audioMode === 'browser'
         ? parsed.audioMode
-        : DEFAULT_SONG_SETTINGS.audioMode;
+        : parsed.audioMode === 'karaoke'
+          ? 'improved'
+          : DEFAULT_SONG_SETTINGS.audioMode;
     const repeatMode: SongRepeatMode =
       parsed.repeatMode === 'repeat' || parsed.repeatMode === 'separate'
         ? parsed.repeatMode
@@ -94,7 +99,9 @@ function loadInitialSongSettings(): SongSettings {
       parsed.repeatCount === 3
         ? parsed.repeatCount
         : DEFAULT_SONG_SETTINGS.repeatCount;
-    return { audioMode, repeatMode, repeatedSongId, repeatCount };
+    const tempo =
+      typeof parsed.tempo === 'number' ? clampSongTempo(parsed.tempo) : DEFAULT_SONG_SETTINGS.tempo;
+    return { audioMode, repeatMode, repeatedSongId, repeatCount, tempo };
   } catch {
     return DEFAULT_SONG_SETTINGS;
   }
@@ -179,7 +186,9 @@ export default function App() {
   const [activeLyricLine, setActiveLyricLine] = useState<number | null>(null);
   const [songPlaybackStatus, setSongPlaybackStatus] = useState<SongPlaybackStatus>('idle');
   const [songCurrentPass, setSongCurrentPass] = useState<number | null>(null);
+  const [songLoading, setSongLoading] = useState(false);
   const songPausedOffsetRef = useRef(0);
+  const tempoResyncTimerRef = useRef<number | null>(null);
   const [storyCheckSolved, setStoryCheckSolved] = useState<{ 1: boolean; 2: boolean }>({ 1: false, 2: false });
   const [actionRound, setActionRound] = useState(0);
   const [usedActions, setUsedActions] = useState<number[]>([]);
@@ -226,15 +235,24 @@ export default function App() {
     SoundFX.sfxEnabled = sfxEnabled;
     SoundFX.musicEnabled = musicEnabled;
     SoundFX.songAudioMode = songSettings.audioMode;
+    SoundFX.songTempo = songSettings.tempo;
     if (!soundEnabled || !musicEnabled) {
       SoundFX.stopAllSongs();
       songPausedOffsetRef.current = 0;
+      setSongLoading(false);
       setPlayingSong(null);
       setActiveLyricLine(null);
       setSongPlaybackStatus('idle');
       setSongCurrentPass(null);
     }
-  }, [soundEnabled, sfxEnabled, musicEnabled, songSettings.audioMode]);
+  }, [soundEnabled, sfxEnabled, musicEnabled, songSettings.audioMode, songSettings.tempo]);
+
+  // Preload offline SoundFont instruments before the teacher reaches a song slide
+  useEffect(() => {
+    if (songSettings.audioMode === 'soundfont' && (isSongSlideIndex(currentSlide) || notesOpen)) {
+      SoundFX.preloadSoundfontBand().catch(() => {});
+    }
+  }, [currentSlide, notesOpen, songSettings.audioMode]);
 
   // Clean up audio & timers on unmount
   useEffect(() => {
@@ -242,6 +260,7 @@ export default function App() {
       SoundFX.stopAllSongs();
       clearSpinTimers();
       clearConfettiTimers();
+      if (tempoResyncTimerRef.current) window.clearTimeout(tempoResyncTimerRef.current);
       if (magicTimerRef.current) window.clearTimeout(magicTimerRef.current);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
@@ -362,8 +381,13 @@ export default function App() {
   }, [puzzleTimerRunning, puzzleTimerSeconds, showToast]);
 
   const stopSongPlayback = useCallback(() => {
+    if (tempoResyncTimerRef.current) {
+      window.clearTimeout(tempoResyncTimerRef.current);
+      tempoResyncTimerRef.current = null;
+    }
     SoundFX.stopAllSongs();
     songPausedOffsetRef.current = 0;
+    setSongLoading(false);
     setPlayingSong(null);
     setActiveLyricLine(null);
     setSongPlaybackStatus('idle');
@@ -371,7 +395,7 @@ export default function App() {
   }, []);
 
   const startSongFromOffset = useCallback(
-    (songId: SongId, startOffsetSec: number) => {
+    (songId: SongId, startOffsetSec: number, tempoOverride?: number) => {
       if (!soundEnabled || !musicEnabled) {
         showToast('🔇 Unmute sound & music to play the melody!');
         return;
@@ -383,6 +407,7 @@ export default function App() {
           setSongCurrentPass(passNum);
           if (line === null) {
             songPausedOffsetRef.current = 0;
+            setSongLoading(false);
             setPlayingSong(null);
             setSongPlaybackStatus('idle');
           }
@@ -391,6 +416,8 @@ export default function App() {
           mode: songSettings.audioMode,
           repeatCount: songSettings.repeatCount,
           startOffsetSec,
+          tempo: tempoOverride ?? songSettings.tempo,
+          onLoadingChange: (loading) => setSongLoading(loading),
         },
       );
       if (started) {
@@ -398,6 +425,7 @@ export default function App() {
         setSongPlaybackStatus('playing');
       } else {
         songPausedOffsetRef.current = 0;
+        setSongLoading(false);
         setPlayingSong(null);
         setActiveLyricLine(null);
         setSongPlaybackStatus('idle');
@@ -405,7 +433,14 @@ export default function App() {
         showToast('🔇 Audio playback is unavailable in this browser');
       }
     },
-    [musicEnabled, showToast, songSettings.audioMode, songSettings.repeatCount, soundEnabled],
+    [
+      musicEnabled,
+      showToast,
+      songSettings.audioMode,
+      songSettings.repeatCount,
+      songSettings.tempo,
+      soundEnabled,
+    ],
   );
 
   const handlePlaySong = useCallback(
@@ -418,8 +453,13 @@ export default function App() {
 
   const handlePauseSong = useCallback(() => {
     if (songPlaybackStatus !== 'playing' || !playingSong) return;
+    if (tempoResyncTimerRef.current) {
+      window.clearTimeout(tempoResyncTimerRef.current);
+      tempoResyncTimerRef.current = null;
+    }
     songPausedOffsetRef.current = SoundFX.pauseSong();
     SoundFX.playClick();
+    setSongLoading(false);
     setSongPlaybackStatus('paused');
   }, [playingSong, songPlaybackStatus]);
 
@@ -446,18 +486,52 @@ export default function App() {
     (audioMode: SongAudioMode) => {
       stopSongPlayback();
       SoundFX.playClick();
+      if (audioMode === 'soundfont') {
+        SoundFX.preloadSoundfontBand().catch(() => {});
+      }
       setSongSettings((prev) => {
         const next: SongSettings = { ...prev, audioMode };
         saveSongSettings(next);
         return next;
       });
       showToast(
-        audioMode === 'improved'
-          ? '🎶 Song audio: Improved Browser Audio!'
-          : '🎵 Song audio: Classic Browser Audio',
+        audioMode === 'soundfont'
+          ? '🎹 Song audio: Holiday Band (SoundFont)!'
+          : audioMode === 'improved'
+            ? '🎶 Song audio: Improved Browser Audio!'
+            : '🎵 Song audio: Classic Browser Audio',
       );
     },
     [saveSongSettings, showToast, stopSongPlayback],
+  );
+
+  const handleChangeSongTempo = useCallback(
+    (rawTempo: number, immediate = true) => {
+      const tempo = clampSongTempo(rawTempo);
+      SoundFX.songTempo = tempo;
+      setSongSettings((prev) => {
+        const next: SongSettings = { ...prev, tempo };
+        saveSongSettings(next);
+        return next;
+      });
+
+      if (playingSong && songPlaybackStatus === 'playing') {
+        if (tempoResyncTimerRef.current) {
+          window.clearTimeout(tempoResyncTimerRef.current);
+          tempoResyncTimerRef.current = null;
+        }
+        const applyLiveTempo = () => {
+          const baseOffset = SoundFX.getCurrentBaseOffsetSec();
+          startSongFromOffset(playingSong, baseOffset, tempo);
+        };
+        if (immediate) {
+          applyLiveTempo();
+        } else {
+          tempoResyncTimerRef.current = window.setTimeout(applyLiveTempo, 65);
+        }
+      }
+    },
+    [playingSong, saveSongSettings, songPlaybackStatus, startSongFromOffset],
   );
 
   const handleChangeSongRepeatMode = useCallback(
@@ -1571,10 +1645,12 @@ export default function App() {
             activeLyricLine={activeLyricLine}
             songPlaybackStatus={songPlaybackStatus}
             songCurrentPass={songCurrentPass}
+            songLoading={songLoading}
             songAudioMode={songSettings.audioMode}
             songRepeatMode={songSettings.repeatMode}
             repeatedSongId={songSettings.repeatedSongId}
             songRepeatCount={songSettings.repeatCount}
+            songTempo={songSettings.tempo}
             storyCheckSolved={storyCheckSolved}
             actionActiveIdx={actionActiveIdx}
             usedActions={usedActions}
@@ -1598,6 +1674,7 @@ export default function App() {
             onResumeSong={handleResumeSong}
             onRestartSong={handleRestartSong}
             onStopSong={stopSongPlayback}
+            onChangeSongTempo={handleChangeSongTempo}
             onAnswerStoryCheck={handleAnswerStoryCheck}
             onSpinAction={handleSpinAction}
             onSelectAction={handleSelectAction}
@@ -1738,6 +1815,7 @@ export default function App() {
         songRepeatMode={songSettings.repeatMode}
         repeatedSongId={songSettings.repeatedSongId}
         songRepeatCount={songSettings.repeatCount}
+        songTempo={songSettings.tempo}
         postcardConfig={postcardConfig}
         deletedCount={deletedSlides.size}
         onClose={() => setNotesOpen(false)}
@@ -1772,6 +1850,7 @@ export default function App() {
         onChangeSongRepeatMode={handleChangeSongRepeatMode}
         onChangeRepeatedSongId={handleChangeRepeatedSongId}
         onChangeSongRepeatCount={handleChangeSongRepeatCount}
+        onChangeSongTempo={handleChangeSongTempo}
         onUpdateSlideText={handleUpdateSlideText}
         onResetCurrentSlideText={handleResetCurrentSlideText}
         onResetAllCustomText={handleResetAllCustomText}

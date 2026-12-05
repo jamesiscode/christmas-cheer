@@ -1,4 +1,20 @@
+import { Soundfont } from 'smplr';
 import { MagicMode, SongAudioMode, SongId, SongPlayRepeatCount } from '../types/presentation';
+
+export const MIN_SONG_TEMPO = 0.7;
+export const MAX_SONG_TEMPO = 1.3;
+
+export function clampSongTempo(tempo: number): number {
+  if (!Number.isFinite(tempo)) return 1.0;
+  return Math.round(Math.min(MAX_SONG_TEMPO, Math.max(MIN_SONG_TEMPO, tempo)) * 100) / 100;
+}
+
+function shiftNoteOctave(note: string, deltaOctaves: number): string {
+  const m = /^([A-G](?:#|b)?)(\d)$/.exec(note);
+  if (!m) return note;
+  const oct = Math.max(1, Math.min(7, Number(m[2]) + deltaOctaves));
+  return `${m[1]}${oct}`;
+}
 
 const NOTE_FREQS: Record<string, number> = {
   C3: 130.81, 'C#3': 138.59, D3: 146.83, 'D#3': 155.56, E3: 164.81, F3: 174.61,
@@ -48,8 +64,19 @@ interface ImprovedSongArrangement {
 
 interface ActiveSongClock {
   startedPerfMs: number;
-  startOffsetSec: number;
-  totalSec: number;
+  startBaseOffsetSec: number;
+  baseTotalSec: number;
+  tempo: number;
+}
+
+interface SoundfontBand {
+  ctx: AudioContext;
+  piano: Soundfont;
+  celesta: Soundfont;
+  strings: Soundfont;
+  bass: Soundfont;
+  masterGain: GainNode;
+  reverbNode: ConvolverNode | null;
 }
 
 class SoundEngine {
@@ -59,11 +86,15 @@ class SoundEngine {
   private scheduledTimers: number[] = [];
   private varietyIdx = 0;
   private activeSongClock: ActiveSongClock | null = null;
+  private playGeneration = 0;
+  private sfBand: SoundfontBand | null = null;
+  private sfLoadingPromise: Promise<SoundfontBand | null> | null = null;
 
   public soundEnabled = true;
   public sfxEnabled = true;
   public musicEnabled = true;
-  public songAudioMode: SongAudioMode = 'improved';
+  public songAudioMode: SongAudioMode = 'soundfont';
+  public songTempo = 0.95;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -74,6 +105,7 @@ class SoundEngine {
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!AudioCtx) return null;
         this.ctx = new AudioCtx();
+        this.disposeSoundfontBand();
       }
       if (this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
@@ -85,7 +117,127 @@ class SoundEngine {
     }
   }
 
+  private disposeSoundfontBand() {
+    if (this.sfBand) {
+      try {
+        this.sfBand.piano.dispose();
+        this.sfBand.celesta.dispose();
+        this.sfBand.strings.dispose();
+        this.sfBand.bass.dispose();
+        this.sfBand.masterGain.disconnect();
+        this.sfBand.reverbNode?.disconnect();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.sfBand = null;
+    }
+    this.sfLoadingPromise = null;
+  }
+
+  private createWarmHallReverb(ctx: AudioContext): ConvolverNode | null {
+    try {
+      const sampleRate = ctx.sampleRate;
+      const length = Math.floor(sampleRate * 1.35);
+      const impulse = ctx.createBuffer(2, length, sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const data = impulse.getChannelData(ch);
+        let prev = 0;
+        for (let i = 0; i < length; i++) {
+          const decay = Math.pow(1 - i / length, 2.8);
+          const white = Math.random() * 2 - 1;
+          // Gentle low-passed warm room tail
+          prev = prev * 0.55 + white * 0.45;
+          data[i] = prev * decay * 0.35;
+        }
+      }
+      const convolver = ctx.createConvolver();
+      convolver.buffer = impulse;
+      return convolver;
+    } catch {
+      return null;
+    }
+  }
+
+  private async ensureSoundfontBand(): Promise<SoundfontBand | null> {
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+
+    if (this.sfBand && this.sfBand.ctx === ctx) {
+      return this.sfBand;
+    }
+    if (this.sfLoadingPromise) {
+      return this.sfLoadingPromise;
+    }
+
+    this.sfLoadingPromise = (async () => {
+      try {
+        const masterGain = ctx.createGain();
+        masterGain.gain.setValueAtTime(0.95, ctx.currentTime);
+        masterGain.connect(ctx.destination);
+
+        const reverbNode = this.createWarmHallReverb(ctx);
+        if (reverbNode) {
+          const wetGain = ctx.createGain();
+          wetGain.gain.setValueAtTime(0.22, ctx.currentTime);
+          reverbNode.connect(wetGain);
+          wetGain.connect(ctx.destination);
+          masterGain.connect(reverbNode);
+        }
+
+        const piano = new Soundfont(ctx, {
+          instrumentUrl: '/soundfonts/acoustic_grand_piano-mp3.js',
+          destination: masterGain,
+          volume: 108,
+        });
+        const celesta = new Soundfont(ctx, {
+          instrumentUrl: '/soundfonts/celesta-mp3.js',
+          destination: masterGain,
+          volume: 92,
+        });
+        const strings = new Soundfont(ctx, {
+          instrumentUrl: '/soundfonts/string_ensemble_1-mp3.js',
+          destination: masterGain,
+          volume: 68,
+        });
+        const bass = new Soundfont(ctx, {
+          instrumentUrl: '/soundfonts/acoustic_bass-mp3.js',
+          destination: masterGain,
+          volume: 104,
+        });
+
+        await Promise.all([piano.ready, celesta.ready, strings.ready, bass.ready]);
+
+        const band: SoundfontBand = {
+          ctx,
+          piano,
+          celesta,
+          strings,
+          bass,
+          masterGain,
+          reverbNode,
+        };
+        this.sfBand = band;
+        return band;
+      } catch (err) {
+        console.warn('Soundfont band failed to load; falling back to Improved Browser Audio.', err);
+        this.sfLoadingPromise = null;
+        return null;
+      }
+    })();
+
+    return this.sfLoadingPromise;
+  }
+
+  public isSoundfontReady(): boolean {
+    return Boolean(this.sfBand && this.ctx && this.sfBand.ctx === this.ctx);
+  }
+
+  public preloadSoundfontBand(): Promise<boolean> {
+    return this.ensureSoundfontBand().then((band) => Boolean(band));
+  }
+
   public stopAllSongs() {
+    this.playGeneration += 1;
     this.activeSongClock = null;
     this.scheduledTimers.forEach((id) => window.clearTimeout(id));
     this.scheduledTimers = [];
@@ -98,6 +250,27 @@ class SoundEngine {
       }
     });
     this.activeOscillators.clear();
+    if (this.sfBand) {
+      try {
+        this.sfBand.piano.stop();
+        this.sfBand.celesta.stop();
+        this.sfBand.strings.stop();
+        this.sfBand.bass.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    }
+  }
+
+  public getCurrentBaseOffsetSec(): number {
+    if (!this.activeSongClock) return 0;
+    const realElapsedSec = Math.max(
+      0,
+      (performance.now() - this.activeSongClock.startedPerfMs) / 1000,
+    );
+    const baseElapsed =
+      this.activeSongClock.startBaseOffsetSec + realElapsedSec * this.activeSongClock.tempo;
+    return Math.min(this.activeSongClock.baseTotalSec, Math.max(0, baseElapsed));
   }
 
   public pauseSong(): number {
@@ -105,10 +278,7 @@ class SoundEngine {
       this.stopAllSongs();
       return 0;
     }
-    const elapsedSec =
-      this.activeSongClock.startOffsetSec +
-      Math.max(0, (performance.now() - this.activeSongClock.startedPerfMs) / 1000);
-    const clamped = Math.min(this.activeSongClock.totalSec, Math.max(0, elapsedSec));
+    const clamped = this.getCurrentBaseOffsetSec();
     this.stopAllSongs();
     return clamped;
   }
@@ -971,13 +1141,14 @@ class SoundEngine {
 
   private scheduleUiCues(
     cues: Array<{ timeSec: number; line: number | null; pass: number | null }>,
-    offsetSec: number,
-    totalSec: number,
+    offsetBaseSec: number,
+    baseTotalSec: number,
+    tempo: number,
     onProgress: (lineIdx: number | null, passNum: number | null) => void,
   ) {
     let initialCue: { line: number | null; pass: number | null } = { line: 1, pass: 1 };
     for (const cue of cues) {
-      if (cue.timeSec <= offsetSec + 0.015) {
+      if (cue.timeSec <= offsetBaseSec + 0.015) {
         initialCue = { line: cue.line, pass: cue.pass };
       } else {
         break;
@@ -986,8 +1157,9 @@ class SoundEngine {
     onProgress(initialCue.line, initialCue.pass);
 
     for (const cue of cues) {
-      if (cue.timeSec > offsetSec + 0.015) {
-        const delayMs = Math.max(10, Math.round((cue.timeSec - offsetSec) * 1000) + 45);
+      if (cue.timeSec > offsetBaseSec + 0.015) {
+        const realDelayMs = ((cue.timeSec - offsetBaseSec) / tempo) * 1000;
+        const delayMs = Math.max(10, Math.round(realDelayMs) + 45);
         const id = window.setTimeout(() => {
           onProgress(cue.line, cue.pass);
         }, delayMs);
@@ -995,7 +1167,8 @@ class SoundEngine {
       }
     }
 
-    const endDelayMs = Math.max(20, Math.round((totalSec - offsetSec) * 1000) + 45);
+    const realEndMs = ((baseTotalSec - offsetBaseSec) / tempo) * 1000;
+    const endDelayMs = Math.max(20, Math.round(realEndMs) + 45);
     const endId = window.setTimeout(() => {
       this.activeSongClock = null;
       onProgress(null, null);
@@ -1003,69 +1176,56 @@ class SoundEngine {
     this.scheduledTimers.push(endId);
   }
 
-  private playImprovedSong(
+  private schedulePercussionAndCountIn(
+    ctx: AudioContext,
+    arr: ImprovedSongArrangement,
     songId: SongId,
-    repeatCount: SongPlayRepeatCount,
-    startOffsetSec: number,
-    onProgress: (lineIdx: number | null, passNum: number | null) => void,
-  ): boolean {
-    const ctx = this.ensureContext();
-    if (!ctx) return false;
-
-    const arr = this.getImprovedSongArrangement(songId);
-    const {
-      beatSec,
-      beatsPerBar,
-      countInBeats,
-      pickupBeats,
-      passBeats,
-      melody,
-      chords,
-      lineStartBeats,
-    } = arr;
-
-    const totalPasses = repeatCount + 1;
-    const scheduleBaseTime = ctx.currentTime + 0.05;
-    const melodyOffsetSec = countInBeats * beatSec;
+    totalPasses: number,
+    offsetBaseSec: number,
+    tempo: number,
+    scheduleBaseTime: number,
+    useCountInBell: boolean,
+  ) {
+    const { beatSec, beatsPerBar, countInBeats, pickupBeats, passBeats } = arr;
+    const melodyOffsetBaseSec = countInBeats * beatSec;
     const totalSongBeats = totalPasses * passBeats;
-    const endTailBeats = songId === 'jingle' ? 1.2 : 0.9;
-    const totalSec = melodyOffsetSec + (totalSongBeats + endTailBeats) * beatSec;
-    const offsetSec = Math.max(0, Math.min(totalSec - 0.05, startOffsetSec));
-
-    const toCtxTime = (songSec: number) => scheduleBaseTime + (songSec - offsetSec);
+    const toCtxTime = (baseSec: number) =>
+      Math.max(ctx.currentTime + 0.005, scheduleBaseTime + (baseSec - offsetBaseSec) / tempo);
 
     // 1. Initial count-in clicks ONLY before Pass 1 (no count-in on repeats)
     for (let b = 0; b < countInBeats; b++) {
-      const tSec = b * beatSec;
-      if (tSec >= offsetSec - 0.02) {
-        const ctxTime = Math.max(ctx.currentTime + 0.005, toCtxTime(tSec));
-        this.playCountInTick(ctxTime, b === 0);
+      const tBaseSec = b * beatSec;
+      if (tBaseSec >= offsetBaseSec - 0.02) {
+        const ctxTime = toCtxTime(tBaseSec);
+        if (useCountInBell) {
+          this.playCountInTick(ctxTime, b === 0);
+        }
         this.playSleighBell(ctxTime, b === 0);
       }
     }
 
     // 2. Steady rhythm section across all passes seamlessly
     for (let b = 0; b < totalSongBeats; b++) {
-      const tSec = melodyOffsetSec + b * beatSec;
-      if (tSec < offsetSec - 0.02) continue;
-      const ctxTime = Math.max(ctx.currentTime + 0.005, toCtxTime(tSec));
+      const tBaseSec = melodyOffsetBaseSec + b * beatSec;
+      if (tBaseSec < offsetBaseSec - 0.02) continue;
+      const ctxTime = toCtxTime(tBaseSec);
 
       if (beatsPerBar === 4) {
         const barBeat = b % 4;
         if (barBeat === 0 || barBeat === 2) {
-          this.playSoftKick(ctxTime, barBeat === 0 ? 0.14 : 0.09);
+          this.playSoftKick(ctxTime, barBeat === 0 ? 0.12 : 0.075);
         }
         this.playSleighBell(ctxTime, barBeat === 0 || barBeat === 2);
-        const halfBeatSec = tSec + beatSec * 0.5;
-        if (halfBeatSec >= offsetSec - 0.02) {
-          this.playSleighBell(Math.max(ctx.currentTime + 0.005, toCtxTime(halfBeatSec)), false);
+        const halfBeatBaseSec = tBaseSec + beatSec * 0.5;
+        if (halfBeatBaseSec >= offsetBaseSec - 0.02) {
+          this.playSleighBell(toCtxTime(halfBeatBaseSec), false);
         }
       } else {
         // 3/4 waltz pulse aligned to bar downbeats after pickup
         if (b >= pickupBeats) {
           const barBeat = (b - pickupBeats) % 3;
           if (barBeat === 0) {
-            this.playSoftKick(ctxTime, 0.13);
+            this.playSoftKick(ctxTime, 0.11);
           }
           this.playSleighBell(ctxTime, barBeat === 0);
         } else {
@@ -1074,18 +1234,280 @@ class SoundEngine {
       }
     }
 
+    if (songId === 'jingle') {
+      const finalHitBaseSec = melodyOffsetBaseSec + totalSongBeats * beatSec;
+      if (finalHitBaseSec >= offsetBaseSec - 0.02) {
+        const ctxTime = toCtxTime(finalHitBaseSec);
+        this.playSoftKick(ctxTime, 0.12);
+        this.playSleighBell(ctxTime, true);
+      }
+    }
+  }
+
+  private playSoundfontBandWithLoaded(
+    band: SoundfontBand,
+    songId: SongId,
+    repeatCount: SongPlayRepeatCount,
+    startBaseOffsetSec: number,
+    tempo: number,
+    onProgress: (lineIdx: number | null, passNum: number | null) => void,
+  ): boolean {
+    const ctx = band.ctx;
+    const arr = this.getImprovedSongArrangement(songId);
+    const { beatSec, countInBeats, passBeats, melody, chords, lineStartBeats } = arr;
+
+    const totalPasses = repeatCount + 1;
+    const scheduleBaseTime = ctx.currentTime + 0.06;
+    const melodyOffsetBaseSec = countInBeats * beatSec;
+    const totalSongBeats = totalPasses * passBeats;
+    const endTailBeats = songId === 'jingle' ? 1.4 : 1.05;
+    const baseTotalSec = melodyOffsetBaseSec + (totalSongBeats + endTailBeats) * beatSec;
+    const offsetBaseSec = Math.max(0, Math.min(baseTotalSec - 0.05, startBaseOffsetSec));
+    const effectiveBeatSec = beatSec / tempo;
+
+    const toCtxTime = (baseSec: number) =>
+      Math.max(ctx.currentTime + 0.005, scheduleBaseTime + (baseSec - offsetBaseSec) / tempo);
+
+    // Count-in celesta chime + sleigh bells + soft kick
+    for (let b = 0; b < countInBeats; b++) {
+      const tBaseSec = b * beatSec;
+      if (tBaseSec >= offsetBaseSec - 0.02) {
+        const ctxTime = toCtxTime(tBaseSec);
+        band.celesta.start({
+          note: b === 0 ? 'G5' : 'E5',
+          time: ctxTime,
+          duration: Math.min(0.28, effectiveBeatSec * 0.65),
+          velocity: b === 0 ? 78 : 54,
+        });
+      }
+    }
+
+    this.schedulePercussionAndCountIn(
+      ctx,
+      arr,
+      songId,
+      totalPasses,
+      offsetBaseSec,
+      tempo,
+      scheduleBaseTime,
+      false,
+    );
+
+    const celestaOctaveShift = songId === 'jingle' ? 0 : 1;
+
+    // Final ending tonic chord for Jingle Bells so last "HEY!" resolves like a real piano band
+    if (songId === 'jingle') {
+      const finalHitBaseSec = melodyOffsetBaseSec + totalSongBeats * beatSec;
+      if (finalHitBaseSec >= offsetBaseSec - 0.02) {
+        const ctxTime = toCtxTime(finalHitBaseSec);
+        const tailDur = effectiveBeatSec * 1.35;
+        ['C4', 'E4', 'G4', 'C5'].forEach((n) => {
+          band.piano.start({ note: n, time: ctxTime, duration: tailDur, velocity: 82 });
+        });
+        ['C4', 'E4', 'G4'].forEach((n) => {
+          band.strings.start({ note: n, time: ctxTime, duration: tailDur, velocity: 52 });
+        });
+        band.celesta.start({ note: 'C6', time: ctxTime, duration: tailDur, velocity: 72 });
+        band.bass.start({ note: 'C3', time: ctxTime, duration: tailDur, velocity: 92 });
+      }
+    }
+
+    const cues: Array<{ timeSec: number; line: number | null; pass: number | null }> = [
+      { timeSec: 0, line: 0, pass: 1 },
+    ];
+
+    for (let passIdx = 0; passIdx < totalPasses; passIdx++) {
+      const passStartBaseSec = melodyOffsetBaseSec + passIdx * passBeats * beatSec;
+
+      chords.forEach(({ bass, chord, startBeat, durBeats }) => {
+        const chordStartBaseSec = passStartBaseSec + startBeat * beatSec;
+        const durRealSec = durBeats * effectiveBeatSec;
+
+        // Warm acoustic bass on downbeat
+        if (chordStartBaseSec >= offsetBaseSec - 0.02) {
+          const ctxTime = toCtxTime(chordStartBaseSec);
+          band.bass.start({
+            note: bass,
+            time: ctxTime,
+            duration: Math.min(durRealSec, effectiveBeatSec * 2.1),
+            velocity: 88,
+          });
+          // Lush sustained string pad
+          chord.forEach((n) => {
+            band.strings.start({
+              note: n,
+              time: ctxTime,
+              duration: Math.max(0.25, durRealSec + 0.08),
+              velocity: 44,
+            });
+          });
+        }
+
+        // Piano rhythmic accompaniment per beat
+        const steps = Math.max(1, Math.round(durBeats));
+        for (let s = 0; s < steps; s++) {
+          const stepBaseSec = chordStartBaseSec + s * beatSec;
+          if (stepBaseSec < offsetBaseSec - 0.02) continue;
+          const stepDurReal = Math.min(effectiveBeatSec * 0.92, durRealSec - s * effectiveBeatSec);
+          if (stepDurReal <= 0.05) continue;
+          const ctxTime = toCtxTime(stepBaseSec);
+          const pianoVel = s === 0 ? 74 : 52;
+          chord.forEach((n) => {
+            band.piano.start({
+              note: n,
+              time: ctxTime,
+              duration: stepDurReal,
+              velocity: pianoVel,
+            });
+          });
+        }
+      });
+
+      melody.forEach(({ note, startBeat, durBeats }, noteIdx) => {
+        const noteBaseSec = passStartBaseSec + startBeat * beatSec;
+        if (noteBaseSec < offsetBaseSec - 0.02) return;
+        const isVeryLastNote = passIdx === totalPasses - 1 && noteIdx === melody.length - 1;
+        const effectiveDurBeats = isVeryLastNote && songId === 'jingle' ? 1.4 : durBeats;
+        const noteDurReal = Math.max(0.09, effectiveDurBeats * effectiveBeatSec);
+        const ctxTime = toCtxTime(noteBaseSec);
+
+        // Clear Acoustic Grand Piano lead + magical Celesta chime layer
+        band.piano.start({
+          note,
+          time: ctxTime,
+          duration: noteDurReal * 1.06,
+          velocity: 102,
+        });
+        band.celesta.start({
+          note: celestaOctaveShift === 0 ? note : shiftNoteOctave(note, celestaOctaveShift),
+          time: ctxTime,
+          duration: Math.max(0.14, noteDurReal * 1.08),
+          velocity: 68,
+        });
+      });
+
+      lineStartBeats.forEach((beat, idx) => {
+        cues.push({
+          timeSec: passStartBaseSec + beat * beatSec,
+          line: idx + 1,
+          pass: passIdx + 1,
+        });
+      });
+    }
+
+    this.activeSongClock = {
+      startedPerfMs: performance.now(),
+      startBaseOffsetSec: offsetBaseSec,
+      baseTotalSec,
+      tempo,
+    };
+
+    this.scheduleUiCues(cues, offsetBaseSec, baseTotalSec, tempo, onProgress);
+    return true;
+  }
+
+  private playSoundfontSong(
+    songId: SongId,
+    repeatCount: SongPlayRepeatCount,
+    startBaseOffsetSec: number,
+    tempo: number,
+    onProgress: (lineIdx: number | null, passNum: number | null) => void,
+    onLoadingChange?: (loading: boolean) => void,
+  ): boolean {
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    if (this.sfBand && this.sfBand.ctx === ctx) {
+      onLoadingChange?.(false);
+      return this.playSoundfontBandWithLoaded(
+        this.sfBand,
+        songId,
+        repeatCount,
+        startBaseOffsetSec,
+        tempo,
+        onProgress,
+      );
+    }
+
+    const gen = this.playGeneration;
+    onLoadingChange?.(true);
+    this.ensureSoundfontBand().then((band) => {
+      if (this.playGeneration !== gen) return;
+      onLoadingChange?.(false);
+      if (!this.soundEnabled || !this.musicEnabled) {
+        onProgress(null, null);
+        return;
+      }
+      if (band && band.ctx === this.ctx) {
+        this.playSoundfontBandWithLoaded(
+          band,
+          songId,
+          repeatCount,
+          startBaseOffsetSec,
+          tempo,
+          onProgress,
+        );
+      } else {
+        this.playImprovedSong(songId, repeatCount, startBaseOffsetSec, tempo, onProgress);
+      }
+    });
+
+    return true;
+  }
+
+  private playImprovedSong(
+    songId: SongId,
+    repeatCount: SongPlayRepeatCount,
+    startBaseOffsetSec: number,
+    tempo: number,
+    onProgress: (lineIdx: number | null, passNum: number | null) => void,
+  ): boolean {
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const arr = this.getImprovedSongArrangement(songId);
+    const {
+      beatSec,
+      countInBeats,
+      passBeats,
+      melody,
+      chords,
+      lineStartBeats,
+    } = arr;
+
+    const totalPasses = repeatCount + 1;
+    const scheduleBaseTime = ctx.currentTime + 0.05;
+    const melodyOffsetBaseSec = countInBeats * beatSec;
+    const totalSongBeats = totalPasses * passBeats;
+    const endTailBeats = songId === 'jingle' ? 1.2 : 0.9;
+    const baseTotalSec = melodyOffsetBaseSec + (totalSongBeats + endTailBeats) * beatSec;
+    const offsetBaseSec = Math.max(0, Math.min(baseTotalSec - 0.05, startBaseOffsetSec));
+    const effectiveBeatSec = beatSec / tempo;
+
+    const toCtxTime = (baseSec: number) =>
+      Math.max(ctx.currentTime + 0.005, scheduleBaseTime + (baseSec - offsetBaseSec) / tempo);
+
+    this.schedulePercussionAndCountIn(
+      ctx,
+      arr,
+      songId,
+      totalPasses,
+      offsetBaseSec,
+      tempo,
+      scheduleBaseTime,
+      true,
+    );
+
     // Final ending tonic hit for Jingle Bells so last "HEY!" resolves warmly
     if (songId === 'jingle') {
-      const finalHitSec = melodyOffsetSec + totalSongBeats * beatSec;
-      if (finalHitSec >= offsetSec - 0.02) {
-        const ctxTime = Math.max(ctx.currentTime + 0.005, toCtxTime(finalHitSec));
-        this.playSoftKick(ctxTime, 0.13);
-        this.playSleighBell(ctxTime, true);
+      const finalHitBaseSec = melodyOffsetBaseSec + totalSongBeats * beatSec;
+      if (finalHitBaseSec >= offsetBaseSec - 0.02) {
+        const ctxTime = toCtxTime(finalHitBaseSec);
         ['C4', 'E4', 'G4'].forEach((n) => {
           const f = NOTE_FREQS[n];
-          if (f) this.playWarmChordNote(f, ctxTime, beatSec * 1.1, 0.042);
+          if (f) this.playWarmChordNote(f, ctxTime, effectiveBeatSec * 1.1, 0.042);
         });
-        if (NOTE_FREQS.C3) this.playBassNote(NOTE_FREQS.C3, ctxTime, beatSec * 1.1, 0.11);
+        if (NOTE_FREQS.C3) this.playBassNote(NOTE_FREQS.C3, ctxTime, effectiveBeatSec * 1.1, 0.11);
       }
     }
 
@@ -1095,31 +1517,31 @@ class SoundEngine {
     ];
 
     for (let passIdx = 0; passIdx < totalPasses; passIdx++) {
-      const passStartSec = melodyOffsetSec + passIdx * passBeats * beatSec;
+      const passStartBaseSec = melodyOffsetBaseSec + passIdx * passBeats * beatSec;
 
       chords.forEach(({ bass, chord, startBeat, durBeats }) => {
-        const chordStartSec = passStartSec + startBeat * beatSec;
-        const dur = durBeats * beatSec;
+        const chordStartBaseSec = passStartBaseSec + startBeat * beatSec;
+        const durReal = durBeats * effectiveBeatSec;
         const bassFreq = NOTE_FREQS[bass];
-        if (bassFreq && chordStartSec >= offsetSec - 0.02) {
+        if (bassFreq && chordStartBaseSec >= offsetBaseSec - 0.02) {
           this.playBassNote(
             bassFreq,
-            Math.max(ctx.currentTime + 0.005, toCtxTime(chordStartSec)),
-            Math.min(dur, beatSec * 2),
+            toCtxTime(chordStartBaseSec),
+            Math.min(durReal, effectiveBeatSec * 2),
             0.11,
           );
         }
         const steps = Math.max(1, Math.round(durBeats));
         for (let s = 0; s < steps; s++) {
-          const stepSec = chordStartSec + s * beatSec;
-          if (stepSec < offsetSec - 0.02) continue;
-          const stepDur = Math.min(beatSec * 0.9, dur - s * beatSec);
-          if (stepDur <= 0.05) continue;
+          const stepBaseSec = chordStartBaseSec + s * beatSec;
+          if (stepBaseSec < offsetBaseSec - 0.02) continue;
+          const stepDurReal = Math.min(effectiveBeatSec * 0.9, durReal - s * effectiveBeatSec);
+          if (stepDurReal <= 0.05) continue;
           const vol = s === 0 ? 0.044 : 0.03;
-          const ctxTime = Math.max(ctx.currentTime + 0.005, toCtxTime(stepSec));
+          const ctxTime = toCtxTime(stepBaseSec);
           chord.forEach((n) => {
             const f = NOTE_FREQS[n];
-            if (f) this.playWarmChordNote(f, ctxTime, stepDur, vol);
+            if (f) this.playWarmChordNote(f, ctxTime, stepDurReal, vol);
           });
         }
       });
@@ -1127,21 +1549,21 @@ class SoundEngine {
       melody.forEach(({ note, startBeat, durBeats }, noteIdx) => {
         const f = NOTE_FREQS[note];
         if (!f) return;
-        const noteSec = passStartSec + startBeat * beatSec;
-        if (noteSec < offsetSec - 0.02) return;
+        const noteBaseSec = passStartBaseSec + startBeat * beatSec;
+        if (noteBaseSec < offsetBaseSec - 0.02) return;
         const isVeryLastNote = passIdx === totalPasses - 1 && noteIdx === melody.length - 1;
         const effectiveDur = isVeryLastNote && songId === 'jingle' ? 1.4 : durBeats;
         this.playWarmLeadNote(
           f,
-          Math.max(ctx.currentTime + 0.005, toCtxTime(noteSec)),
-          effectiveDur * beatSec,
+          toCtxTime(noteBaseSec),
+          effectiveDur * effectiveBeatSec,
           0.15,
         );
       });
 
       lineStartBeats.forEach((beat, idx) => {
         cues.push({
-          timeSec: passStartSec + beat * beatSec,
+          timeSec: passStartBaseSec + beat * beatSec,
           line: idx + 1,
           pass: passIdx + 1,
         });
@@ -1150,11 +1572,12 @@ class SoundEngine {
 
     this.activeSongClock = {
       startedPerfMs: performance.now(),
-      startOffsetSec: offsetSec,
-      totalSec,
+      startBaseOffsetSec: offsetBaseSec,
+      baseTotalSec,
+      tempo,
     };
 
-    this.scheduleUiCues(cues, offsetSec, totalSec, onProgress);
+    this.scheduleUiCues(cues, offsetBaseSec, baseTotalSec, tempo, onProgress);
     return true;
   }
 
@@ -1208,7 +1631,8 @@ class SoundEngine {
   private playClassicBrowserSong(
     songId: SongId,
     repeatCount: SongPlayRepeatCount,
-    startOffsetSec: number,
+    startBaseOffsetSec: number,
+    tempo: number,
     onProgress: (lineIdx: number | null, passNum: number | null) => void,
   ): boolean {
     const ctx = this.ensureContext();
@@ -1216,22 +1640,25 @@ class SoundEngine {
 
     const { notes, timings, totalMs } = this.getSongConfig(songId);
     const totalPasses = repeatCount + 1;
-    const passSec = totalMs / 1000;
-    const totalSec = totalPasses * passSec;
-    const offsetSec = Math.max(0, Math.min(totalSec - 0.05, startOffsetSec));
+    const passBaseSec = totalMs / 1000;
+    const baseTotalSec = totalPasses * passBaseSec;
+    const offsetBaseSec = Math.max(0, Math.min(baseTotalSec - 0.05, startBaseOffsetSec));
     const scheduleBaseTime = ctx.currentTime + 0.05;
 
     const cues: Array<{ timeSec: number; line: number | null; pass: number | null }> = [];
 
     for (let passIdx = 0; passIdx < totalPasses; passIdx++) {
-      const passStartSec = passIdx * passSec;
+      const passStartBaseSec = passIdx * passBaseSec;
       let noteOffset = 0.02;
       notes.forEach(([noteSpec, durKey, step]) => {
-        const dur = DUR_SEC[durKey] ?? 0.24;
-        const noteSec = passStartSec + noteOffset;
-        if (noteSpec && noteSec >= offsetSec - 0.02) {
+        const dur = (DUR_SEC[durKey] ?? 0.24) / tempo;
+        const noteBaseSec = passStartBaseSec + noteOffset;
+        if (noteSpec && noteBaseSec >= offsetBaseSec - 0.02) {
           const specs = Array.isArray(noteSpec) ? noteSpec : [noteSpec];
-          const ctxTime = Math.max(ctx.currentTime + 0.005, scheduleBaseTime + (noteSec - offsetSec));
+          const ctxTime = Math.max(
+            ctx.currentTime + 0.005,
+            scheduleBaseTime + (noteBaseSec - offsetBaseSec) / tempo,
+          );
           specs.forEach((n) => {
             const f = NOTE_FREQS[n];
             if (f) this.playTone(f, ctxTime, dur, 0.16, 'triangle');
@@ -1242,7 +1669,7 @@ class SoundEngine {
 
       timings.forEach((ms, idx) => {
         cues.push({
-          timeSec: passStartSec + ms / 1000,
+          timeSec: passStartBaseSec + ms / 1000,
           line: idx + 1,
           pass: passIdx + 1,
         });
@@ -1251,11 +1678,12 @@ class SoundEngine {
 
     this.activeSongClock = {
       startedPerfMs: performance.now(),
-      startOffsetSec: offsetSec,
-      totalSec,
+      startBaseOffsetSec: offsetBaseSec,
+      baseTotalSec,
+      tempo,
     };
 
-    this.scheduleUiCues(cues, offsetSec, totalSec, onProgress);
+    this.scheduleUiCues(cues, offsetBaseSec, baseTotalSec, tempo, onProgress);
     return true;
   }
 
@@ -1266,6 +1694,8 @@ class SoundEngine {
       mode?: SongAudioMode;
       repeatCount?: SongPlayRepeatCount;
       startOffsetSec?: number;
+      tempo?: number;
+      onLoadingChange?: (loading: boolean) => void;
     },
   ): boolean {
     this.stopAllSongs();
@@ -1276,12 +1706,24 @@ class SoundEngine {
     const mode = options?.mode ?? this.songAudioMode;
     const repeatCount = options?.repeatCount ?? 1;
     const startOffsetSec = options?.startOffsetSec ?? 0;
+    const tempo = clampSongTempo(options?.tempo ?? this.songTempo);
 
-    if (mode === 'improved' || mode === 'karaoke') {
-      return this.playImprovedSong(songId, repeatCount, startOffsetSec, onProgress);
+    if (mode === 'soundfont') {
+      return this.playSoundfontSong(
+        songId,
+        repeatCount,
+        startOffsetSec,
+        tempo,
+        onProgress,
+        options?.onLoadingChange,
+      );
     }
 
-    return this.playClassicBrowserSong(songId, repeatCount, startOffsetSec, onProgress);
+    if (mode === 'improved' || mode === 'karaoke') {
+      return this.playImprovedSong(songId, repeatCount, startOffsetSec, tempo, onProgress);
+    }
+
+    return this.playClassicBrowserSong(songId, repeatCount, startOffsetSec, tempo, onProgress);
   }
 }
 

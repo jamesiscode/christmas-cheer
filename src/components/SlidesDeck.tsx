@@ -7,6 +7,7 @@ import {
   Cloud,
   Eye,
   Frown,
+  Gauge,
   Hand,
   Heart,
   HeartHandshake,
@@ -17,6 +18,7 @@ import {
   Lock,
   MailOpen,
   Megaphone,
+  Minus,
   Music,
   Palette,
   Pause,
@@ -85,10 +87,12 @@ export interface SlidesDeckProps {
   activeLyricLine: number | null;
   songPlaybackStatus: SongPlaybackStatus;
   songCurrentPass: number | null;
+  songLoading: boolean;
   songAudioMode: SongAudioMode;
   songRepeatMode: SongRepeatMode;
   repeatedSongId: SongId;
   songRepeatCount: SongPlayRepeatCount;
+  songTempo: number;
   storyCheckSolved: { 1: boolean; 2: boolean };
   actionActiveIdx: number | null;
   usedActions: number[];
@@ -112,6 +116,7 @@ export interface SlidesDeckProps {
   onResumeSong: () => void;
   onRestartSong: () => void;
   onStopSong: () => void;
+  onChangeSongTempo: (tempo: number, immediate?: boolean) => void;
   onAnswerStoryCheck: (qNum: 1 | 2, isCorrect: boolean) => void;
   onSpinAction: () => void;
   onSelectAction: (idx: number) => void;
@@ -164,10 +169,12 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
     activeLyricLine,
     songPlaybackStatus,
     songCurrentPass,
+    songLoading,
     songAudioMode,
     songRepeatMode,
     repeatedSongId,
     songRepeatCount,
+    songTempo,
     storyCheckSolved,
     actionActiveIdx,
     usedActions,
@@ -265,6 +272,10 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
 
     const showPip5OnSlide = slideIdx === 26;
 
+    const tempoPct = Math.round(songTempo * 100);
+    const tempoLabel =
+      tempoPct <= 85 ? 'Slow' : tempoPct >= 112 ? 'Fast' : 'Normal';
+
     return (
       <section className="slide-container">
         <div className="flex items-center justify-between mb-3 gap-4">
@@ -276,6 +287,11 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
               {songRepeatMode === 'repeat' && (
                 <span className="text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-100 text-[#B45309] border border-amber-300/70">
                   Same Song Practice
+                </span>
+              )}
+              {songAudioMode === 'soundfont' && (
+                <span className="text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-100 text-[#165B33] border border-emerald-300/70">
+                  Holiday Band · SoundFont
                 </span>
               )}
               {songAudioMode === 'improved' && (
@@ -296,7 +312,12 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
             </h2>
           </div>
           <div className="flex items-center gap-2.5 shrink-0">
-            {isCountIn && (
+            {songLoading && isThisSongActive && (
+              <span className="px-3.5 py-2 rounded-2xl bg-emerald-100 border border-emerald-300 text-[#165B33] font-display text-base font-bold animate-pulse">
+                Warming up band…
+              </span>
+            )}
+            {!songLoading && isCountIn && (
               <span className="px-3.5 py-2 rounded-2xl bg-amber-100 border border-amber-300 text-[#B45309] font-display text-lg font-bold animate-pulse">
                 Ready… 1, 2, Sing!
               </span>
@@ -391,23 +412,93 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
               <span>{actionTip}</span>
             </p>
           </div>
-          <div
-            className={`anim-up delay-2 flex-[1.2] bg-[#F5EFE6] rounded-3xl p-7 font-display font-bold text-[#1C2A22] ${lyricFontClass}`}
-          >
-            {songMeta.lyricKeys.map((k, idx) => {
-              const isLastHighlight =
-                songMeta.lastLineHighlight && idx === songMeta.lyricKeys.length - 1;
-              return (
-                <p
-                  key={k}
-                  className={`lyric-line ${isLastHighlight ? 'text-[#D62828]' : ''} ${
-                    isThisSongActive && activeLyricLine === idx + 1 ? 'karaoke-active' : ''
-                  }`}
+          <div className="anim-up delay-2 flex-[1.2] h-[440px] flex flex-col justify-between gap-3">
+            <div
+              className={`flex-1 bg-[#F5EFE6] rounded-3xl px-7 py-5 flex flex-col justify-center font-display font-bold text-[#1C2A22] ${lyricFontClass}`}
+            >
+              {songMeta.lyricKeys.map((k, idx) => {
+                const isLastHighlight =
+                  songMeta.lastLineHighlight && idx === songMeta.lyricKeys.length - 1;
+                return (
+                  <p
+                    key={k}
+                    className={`lyric-line ${isLastHighlight ? 'text-[#D62828]' : ''} ${
+                      isThisSongActive && activeLyricLine === idx + 1 ? 'karaoke-active' : ''
+                    }`}
+                  >
+                    {getSlideText(textOverrides, songMeta.originalSlideIdx, k)}
+                  </p>
+                );
+              })}
+            </div>
+
+            {/* Live Facilitator Tempo Bar */}
+            <div className="bg-[#F5EFE6] border border-[#E4DACB] rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 shrink-0">
+                <Gauge className="w-4 h-4 text-[#165B33]" />
+                <span className="font-display font-bold text-sm text-[#165B33] whitespace-nowrap">
+                  Tempo
+                </span>
+                <span className="text-xs font-extrabold tabular-nums text-[#B45309] whitespace-nowrap">
+                  {tempoPct}% · {tempoLabel}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-1 max-w-[230px]">
+                <button
+                  type="button"
+                  aria-label="Decrease song tempo"
+                  disabled={songTempo <= 0.7}
+                  onClick={() => props.onChangeSongTempo(songTempo - 0.05, true)}
+                  className="w-7 h-7 rounded-lg bg-white border border-[#D8CFC2] text-[#165B33] hover:bg-emerald-50 disabled:opacity-40 flex items-center justify-center cursor-pointer shrink-0"
                 >
-                  {getSlideText(textOverrides, songMeta.originalSlideIdx, k)}
-                </p>
-              );
-            })}
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  type="range"
+                  aria-label="Song tempo slider"
+                  min={0.7}
+                  max={1.3}
+                  step={0.05}
+                  value={songTempo}
+                  onChange={(e) => props.onChangeSongTempo(Number(e.target.value), false)}
+                  className="w-full accent-[#165B33] cursor-pointer h-2"
+                />
+                <button
+                  type="button"
+                  aria-label="Increase song tempo"
+                  disabled={songTempo >= 1.3}
+                  onClick={() => props.onChangeSongTempo(songTempo + 0.05, true)}
+                  className="w-7 h-7 rounded-lg bg-white border border-[#D8CFC2] text-[#165B33] hover:bg-emerald-50 disabled:opacity-40 flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {[
+                  { label: 'Slow', val: 0.8 },
+                  { label: 'Normal', val: 1.0 },
+                  { label: 'Fast', val: 1.15 },
+                ].map((preset) => {
+                  const active = Math.abs(songTempo - preset.val) < 0.025;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => props.onChangeSongTempo(preset.val, true)}
+                      className={`px-2.5 py-1 rounded-lg font-display font-bold text-xs transition cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#165B33] text-white shadow-sm'
+                          : 'bg-white text-[#1C2A22] border border-[#D8CFC2] hover:bg-emerald-50'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         </div>
       </section>

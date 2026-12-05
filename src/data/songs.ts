@@ -1,7 +1,7 @@
 import { SongId, SongRepeatMode, TeacherNote } from '../types/presentation';
 import { TEACHER_NOTES } from './teacherNotes';
 
-export const STORAGE_SONG_SETTINGS_KEY = 'ycps_xmas_song_settings_v1';
+export const STORAGE_SONG_SETTINGS_KEY = 'ycps_xmas_song_settings_v2';
 
 export const SONG_SLIDE_INDICES = [4, 12, 26] as const;
 

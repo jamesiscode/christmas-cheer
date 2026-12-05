@@ -2,7 +2,7 @@ export type PipSpotId = 1 | 2 | 3 | 4 | 5;
 
 export type SongId = 'jingle' | 'rudolph' | 'wish';
 
-export type SongAudioMode = 'browser' | 'improved' | 'karaoke';
+export type SongAudioMode = 'browser' | 'improved' | 'soundfont' | 'karaoke';
 
 export type SongRepeatMode = 'separate' | 'repeat';
 
@@ -15,6 +15,7 @@ export interface SongSettings {
   repeatMode: SongRepeatMode;
   repeatedSongId: SongId;
   repeatCount: SongPlayRepeatCount;
+  tempo: number;
 }
 
 export type DrawerTab = 'guide' | 'editor';
