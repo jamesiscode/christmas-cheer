@@ -184,25 +184,49 @@ class SoundEngine {
           masterGain.connect(reverbNode);
         }
 
+        const offlineMap =
+          typeof window !== 'undefined' ? window.__YCPS_OFFLINE_SOUNDFONTS__ : undefined;
+
+        const offlineStorage = offlineMap
+          ? {
+              fetch: async (url: string) => {
+                const payload =
+                  offlineMap[url] ??
+                  offlineMap[url.split('/').pop() || ''] ??
+                  '';
+                return {
+                  status: payload ? 200 : 404,
+                  arrayBuffer: async () => new TextEncoder().encode(payload).buffer,
+                  json: async () => JSON.parse(payload),
+                  text: async () => payload,
+                };
+              },
+            }
+          : undefined;
+
         const piano = new Soundfont(ctx, {
           instrumentUrl: '/soundfonts/acoustic_grand_piano-mp3.js',
           destination: masterGain,
           volume: 108,
+          ...(offlineStorage ? { storage: offlineStorage } : {}),
         });
         const celesta = new Soundfont(ctx, {
           instrumentUrl: '/soundfonts/celesta-mp3.js',
           destination: masterGain,
           volume: 92,
+          ...(offlineStorage ? { storage: offlineStorage } : {}),
         });
         const strings = new Soundfont(ctx, {
           instrumentUrl: '/soundfonts/string_ensemble_1-mp3.js',
           destination: masterGain,
           volume: 68,
+          ...(offlineStorage ? { storage: offlineStorage } : {}),
         });
         const bass = new Soundfont(ctx, {
           instrumentUrl: '/soundfonts/acoustic_bass-mp3.js',
           destination: masterGain,
           volume: 104,
+          ...(offlineStorage ? { storage: offlineStorage } : {}),
         });
 
         await Promise.all([piano.ready, celesta.ready, strings.ready, bass.ready]);

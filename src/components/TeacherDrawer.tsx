@@ -3,9 +3,11 @@ import {
   Compass,
   Copy,
   Download,
+  FileDown,
   Gauge,
   Heart,
   Image as ImageIcon,
+  Loader2,
   Lock,
   LockOpen,
   MapPin,
@@ -21,6 +23,7 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { SLIDE_EDIT_META } from '../data/slideDefaults';
@@ -79,6 +82,10 @@ interface TeacherDrawerProps {
   onUploadPostcardImage: (file: File) => void;
   onResetCustomPostcard: () => void;
   onCopyPostcardPreset: () => void;
+  exportingFormat: 'html' | 'pptx' | null;
+  isOfflineFileMode: boolean;
+  onExportOfflineHtml: () => void;
+  onExportPptx: () => void;
 }
 
 export const TeacherDrawer: React.FC<TeacherDrawerProps> = ({
@@ -119,6 +126,10 @@ export const TeacherDrawer: React.FC<TeacherDrawerProps> = ({
   onUploadPostcardImage,
   onResetCustomPostcard,
   onCopyPostcardPreset,
+  exportingFormat,
+  isOfflineFileMode,
+  onExportOfflineHtml,
+  onExportPptx,
 }) => {
   const note = getResolvedTeacherNote(currentSlide, songRepeatMode, repeatedSongId);
   const isRepeatedSongSlide = songRepeatMode === 'repeat' && isSongSlideIndex(currentSlide);
@@ -490,37 +501,116 @@ export const TeacherDrawer: React.FC<TeacherDrawerProps> = ({
               <button
                 type="button"
                 onClick={onResetAllActivities}
-                className="btn-festive w-full py-2.5 px-4 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white font-display font-bold text-sm flex items-center justify-center gap-2"
+                className="btn-festive w-full py-2.5 px-4 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white font-display font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
               >
-                <RotateCcw className="w-4 h-4" />
+                <RotateCcw className="w-4 h-4 shrink-0" />
                 <span>Reset Games &amp; Pip Hunt for Next Group</span>
               </button>
               <button
                 type="button"
-                onClick={onDownloadBackup}
-                className="btn-festive w-full py-2.5 px-4 rounded-xl bg-[#165B33] hover:bg-[#0F3D22] text-white font-display font-bold text-sm flex items-center justify-center gap-2"
-              >
-                <Download className="w-4 h-4" />
-                <span>Export Lesson Customizations (JSON)</span>
-              </button>
-              <button
-                type="button"
                 onClick={onDeleteCurrentSlide}
-                className="btn-festive w-full py-2.5 px-4 rounded-xl bg-red-800 hover:bg-red-700 text-white font-display font-bold text-sm flex items-center justify-center gap-2"
+                className="btn-festive w-full py-2.5 px-4 rounded-xl bg-red-800 hover:bg-red-700 text-white font-display font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
               >
-                <Trash2 className="w-4 h-4" />
+                <Trash2 className="w-4 h-4 shrink-0" />
                 <span>Skip This Slide (Hide From Flow)</span>
               </button>
               {deletedCount > 0 && (
                 <button
                   type="button"
                   onClick={onRestoreDeletedSlides}
-                  className="btn-festive w-full py-2.5 px-4 rounded-xl bg-emerald-900 hover:bg-emerald-800 text-emerald-100 font-display font-bold text-sm flex items-center justify-center gap-2"
+                  className="btn-festive w-full py-2.5 px-4 rounded-xl bg-emerald-900 hover:bg-emerald-800 text-emerald-100 font-display font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
                 >
-                  <RotateCcw className="w-4 h-4" />
+                  <RotateCcw className="w-4 h-4 shrink-0" />
                   <span>Restore All Skipped Slides ({deletedCount})</span>
                 </button>
               )}
+            </div>
+
+            {/* Offline & Export Options */}
+            <div className="p-3.5 rounded-2xl bg-emerald-950/90 border border-amber-400/35 space-y-3">
+              <div>
+                <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                  <span>Offline &amp; Export Options</span>
+                </p>
+                <p className="text-[11px] text-emerald-200/90 leading-snug mt-1">
+                  Download a portable copy with your school name, text edits, song settings, custom postcard &amp; skipped slides baked in.
+                </p>
+              </div>
+
+              {/* Single-File Offline HTML */}
+              <div className="p-2.5 rounded-xl bg-emerald-900/50 border border-emerald-800 space-y-2">
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null || isOfflineFileMode}
+                  onClick={onExportOfflineHtml}
+                  className={`btn-festive w-full py-2.5 px-3 rounded-xl font-display font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap transition ${
+                    isOfflineFileMode
+                      ? 'bg-emerald-950 text-emerald-400/70 border border-emerald-800 cursor-not-allowed'
+                      : 'bg-amber-400 hover:bg-amber-300 text-[#1C2A22] shadow-sm disabled:opacity-60'
+                  }`}
+                >
+                  {exportingFormat === 'html' ? (
+                    <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                  ) : (
+                    <FileDown className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {isOfflineFileMode
+                      ? 'Already Running Offline HTML'
+                      : exportingFormat === 'html'
+                        ? 'Bundling Offline HTML...'
+                        : 'Export Single-File Offline HTML'}
+                  </span>
+                </button>
+                <div className="text-[11px] text-emerald-100/90 leading-relaxed space-y-1">
+                  <p>
+                    <b className="text-amber-300">Zero Wi-Fi (~4.5 MB):</b> No paired JSON needed. Keeps all games, timers, Pip Hunt, animations &amp; Holiday Band SoundFonts.
+                  </p>
+                  <p className="text-amber-200/90">
+                    <b>Variations &amp; limits:</b> Open via desktop Chrome or Edge; click once on-screen before first audio cue; any edits made inside the offline file won&apos;t save back into the `.html`.
+                  </p>
+                </div>
+              </div>
+
+              {/* PowerPoint (.pptx) */}
+              <div className="p-2.5 rounded-xl bg-emerald-900/50 border border-emerald-800 space-y-2">
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={onExportPptx}
+                  className="btn-festive w-full py-2.5 px-3 rounded-xl bg-[#0B5CAD] hover:bg-[#094A8F] text-white font-display font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap shadow-sm disabled:opacity-60"
+                >
+                  {exportingFormat === 'pptx' ? (
+                    <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                  ) : (
+                    <Presentation className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {exportingFormat === 'pptx'
+                      ? 'Building PowerPoint (.pptx)...'
+                      : 'Export PowerPoint (.pptx)'}
+                  </span>
+                </button>
+                <div className="text-[11px] text-emerald-100/90 leading-relaxed space-y-1">
+                  <p>
+                    <b className="text-sky-300">Static 16:9 deck:</b> Includes active slides, custom text, illustrations, postcard layout &amp; EDB cues + quiz answers in Speaker Notes.
+                  </p>
+                  <p className="text-amber-200/90">
+                    <b>Variations &amp; limits:</b> No built-in SoundFont audio/karaoke highlight, no live countdown timers, spin wheel, Pip lock or snowfall/confetti; falls back to system fonts unless Fredoka &amp; Nunito are installed.
+                  </p>
+                </div>
+              </div>
+
+              {/* JSON Backup */}
+              <button
+                type="button"
+                onClick={onDownloadBackup}
+                className="btn-festive w-full py-2 px-3 rounded-xl bg-[#165B33] hover:bg-[#0F3D22] border border-emerald-700 text-white font-display font-bold text-xs flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>Export Lesson Customizations (JSON)</span>
+              </button>
             </div>
 
             {/* Pip Spots Cheat Sheet */}

@@ -55,10 +55,32 @@ import {
   SongSettings,
 } from './types/presentation';
 import { clampSongTempo, SoundFX } from './utils/soundFx';
+import { exportOfflineHtml, exportPowerPointDeck } from './utils/exportDeck';
 
 const TOTAL_SLIDES = TEACHER_NOTES.length; // 29
 const DEFAULT_CRAFT_TIMER_SECONDS = 420; // 7 minutes (Slide 26 Postcard)
 const DEFAULT_PUZZLE_TIMER_SECONDS = 240; // 4 minutes (Slide 23 Puzzle)
+const BAKED_STAMP_KEY = 'ycps_xmas_baked_at';
+const BAKED_CONFIG =
+  typeof window !== 'undefined' ? window.__YCPS_BAKED_CONFIG__ : undefined;
+
+function detectFreshBakedLaunch(): boolean {
+  if (!BAKED_CONFIG?.exportedAt) return false;
+  try {
+    const prev = localStorage.getItem(BAKED_STAMP_KEY);
+    if (prev === BAKED_CONFIG.exportedAt) return false;
+    localStorage.removeItem(STORAGE_SCHOOL_KEY);
+    localStorage.removeItem(STORAGE_TEXT_KEY);
+    localStorage.removeItem(STORAGE_POSTCARD_KEY);
+    localStorage.removeItem(STORAGE_SONG_SETTINGS_KEY);
+    localStorage.setItem(BAKED_STAMP_KEY, BAKED_CONFIG.exportedAt);
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+const USE_BAKED_BASELINE = detectFreshBakedLaunch();
 
 const DEFAULT_SONG_SETTINGS: SongSettings = {
   audioMode: 'soundfont',
@@ -68,61 +90,86 @@ const DEFAULT_SONG_SETTINGS: SongSettings = {
   tempo: 0.95,
 };
 
+function sanitizeSongSettings(
+  parsed: Partial<SongSettings> | null | undefined,
+  fallback: SongSettings,
+): SongSettings {
+  if (!parsed || typeof parsed !== 'object') return fallback;
+  const legacyMode = (parsed as { audioMode?: string }).audioMode;
+  const audioMode: SongAudioMode =
+    legacyMode === 'soundfont' || legacyMode === 'improved' || legacyMode === 'browser'
+      ? legacyMode
+      : legacyMode === 'karaoke'
+        ? 'improved'
+        : fallback.audioMode;
+  const repeatMode: SongRepeatMode =
+    parsed.repeatMode === 'repeat' || parsed.repeatMode === 'separate'
+      ? parsed.repeatMode
+      : fallback.repeatMode;
+  const repeatedSongId: SongId =
+    parsed.repeatedSongId === 'jingle' ||
+    parsed.repeatedSongId === 'rudolph' ||
+    parsed.repeatedSongId === 'wish'
+      ? parsed.repeatedSongId
+      : fallback.repeatedSongId;
+  const repeatCount: SongPlayRepeatCount =
+    parsed.repeatCount === 0 ||
+    parsed.repeatCount === 1 ||
+    parsed.repeatCount === 2 ||
+    parsed.repeatCount === 3
+      ? parsed.repeatCount
+      : fallback.repeatCount;
+  const tempo =
+    typeof parsed.tempo === 'number' ? clampSongTempo(parsed.tempo) : fallback.tempo;
+  return { audioMode, repeatMode, repeatedSongId, repeatCount, tempo };
+}
+
 function loadInitialSongSettings(): SongSettings {
+  const bakedFallback = BAKED_CONFIG?.songSettings
+    ? sanitizeSongSettings(BAKED_CONFIG.songSettings, DEFAULT_SONG_SETTINGS)
+    : DEFAULT_SONG_SETTINGS;
+  if (USE_BAKED_BASELINE) return bakedFallback;
   try {
     const raw = localStorage.getItem(STORAGE_SONG_SETTINGS_KEY);
-    if (!raw) return DEFAULT_SONG_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<SongSettings> | null;
-    if (!parsed || typeof parsed !== 'object') return DEFAULT_SONG_SETTINGS;
-    const audioMode: SongAudioMode =
-      parsed.audioMode === 'soundfont' ||
-      parsed.audioMode === 'improved' ||
-      parsed.audioMode === 'browser'
-        ? parsed.audioMode
-        : parsed.audioMode === 'karaoke'
-          ? 'improved'
-          : DEFAULT_SONG_SETTINGS.audioMode;
-    const repeatMode: SongRepeatMode =
-      parsed.repeatMode === 'repeat' || parsed.repeatMode === 'separate'
-        ? parsed.repeatMode
-        : DEFAULT_SONG_SETTINGS.repeatMode;
-    const repeatedSongId: SongId =
-      parsed.repeatedSongId === 'jingle' ||
-      parsed.repeatedSongId === 'rudolph' ||
-      parsed.repeatedSongId === 'wish'
-        ? parsed.repeatedSongId
-        : DEFAULT_SONG_SETTINGS.repeatedSongId;
-    const repeatCount: SongPlayRepeatCount =
-      parsed.repeatCount === 0 ||
-      parsed.repeatCount === 1 ||
-      parsed.repeatCount === 2 ||
-      parsed.repeatCount === 3
-        ? parsed.repeatCount
-        : DEFAULT_SONG_SETTINGS.repeatCount;
-    const tempo =
-      typeof parsed.tempo === 'number' ? clampSongTempo(parsed.tempo) : DEFAULT_SONG_SETTINGS.tempo;
-    return { audioMode, repeatMode, repeatedSongId, repeatCount, tempo };
+    if (!raw) return bakedFallback;
+    return sanitizeSongSettings(JSON.parse(raw) as Partial<SongSettings> | null, bakedFallback);
   } catch {
-    return DEFAULT_SONG_SETTINGS;
+    return bakedFallback;
   }
 }
 
 function loadInitialSchool(): string {
+  const bakedFallback =
+    BAKED_CONFIG?.schoolName && BAKED_CONFIG.schoolName.trim()
+      ? BAKED_CONFIG.schoolName.trim()
+      : DEFAULT_SCHOOL_NAME;
+  if (USE_BAKED_BASELINE) return bakedFallback;
   try {
     const val = localStorage.getItem(STORAGE_SCHOOL_KEY);
     if (val && val.trim()) return val.trim();
   } catch {
     // Ignore storage access errors
   }
-  return DEFAULT_SCHOOL_NAME;
+  return bakedFallback;
 }
 
 function loadInitialOverrides(): Record<string, string> {
+  const bakedFallback: Record<string, string> = {};
+  if (
+    BAKED_CONFIG?.textOverrides &&
+    typeof BAKED_CONFIG.textOverrides === 'object' &&
+    !Array.isArray(BAKED_CONFIG.textOverrides)
+  ) {
+    Object.entries(BAKED_CONFIG.textOverrides).forEach(([k, v]) => {
+      if (typeof v === 'string') bakedFallback[k] = v;
+    });
+  }
+  if (USE_BAKED_BASELINE) return bakedFallback;
   try {
     const raw = localStorage.getItem(STORAGE_TEXT_KEY);
-    if (!raw) return {};
+    if (!raw) return bakedFallback;
     const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return bakedFallback;
     const clean: Record<string, string> = {};
     Object.entries(parsed).forEach(([k, v]) => {
       if (typeof v === 'string') clean[k] = v;
@@ -131,10 +178,25 @@ function loadInitialOverrides(): Record<string, string> {
   } catch {
     // Ignore
   }
-  return {};
+  return bakedFallback;
 }
 
 function loadInitialPostcard(): PostcardConfig {
+  const bakedPreset =
+    BAKED_CONFIG?.postcardConfig &&
+    Array.isArray(BAKED_CONFIG.postcardConfig.fields)
+      ? clonePostcardPreset(BAKED_CONFIG.postcardConfig)
+      : clonePostcardPreset(DEFAULT_POSTCARD_PRESET);
+  const bakedFallback: PostcardConfig = {
+    ...bakedPreset,
+    fields: bakedPreset.fields.map((f) => ({
+      ...f,
+      text: '',
+      color: undefined,
+      lineColors: undefined,
+    })),
+  };
+  if (USE_BAKED_BASELINE) return bakedFallback;
   try {
     const raw = localStorage.getItem(STORAGE_POSTCARD_KEY);
     if (raw) {
@@ -155,18 +217,36 @@ function loadInitialPostcard(): PostcardConfig {
   } catch {
     // Ignore
   }
-  return clonePostcardPreset(DEFAULT_POSTCARD_PRESET);
+  return bakedFallback;
+}
+
+function loadInitialDeletedSlides(): Set<number> {
+  if (BAKED_CONFIG?.deletedSlides && Array.isArray(BAKED_CONFIG.deletedSlides)) {
+    return new Set(
+      BAKED_CONFIG.deletedSlides.filter(
+        (n) => Number.isInteger(n) && n >= 0 && n < TOTAL_SLIDES,
+      ),
+    );
+  }
+  return new Set();
 }
 
 export default function App() {
   // Stage & UI state
   const [stageScale, setStageScale] = useState(1);
-  const [currentSlide, setCurrentSlide] = useState(0);
-  const [deletedSlides, setDeletedSlides] = useState<Set<number>>(() => new Set());
+  const [deletedSlides, setDeletedSlides] = useState<Set<number>>(loadInitialDeletedSlides);
+  const [currentSlide, setCurrentSlide] = useState(() => {
+    const initialDeleted = loadInitialDeletedSlides();
+    for (let i = 0; i < TOTAL_SLIDES; i++) {
+      if (!initialDeleted.has(i)) return i;
+    }
+    return 0;
+  });
   const [notesOpen, setNotesOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('guide');
   const [menuOpen, setMenuOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'html' | 'pptx' | null>(null);
 
   // Audio & lock controls
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -1262,6 +1342,48 @@ export default function App() {
     }
   }, [postcardConfig, schoolName, showToast, songSettings, textOverrides]);
 
+  const handleExportOfflineHtml = useCallback(async () => {
+    if (exportingFormat) return;
+    setExportingFormat('html');
+    showToast('📦 Bundling Offline HTML with fonts, instruments & your edits...');
+    try {
+      await exportOfflineHtml({
+        schoolName: schoolName.trim() || DEFAULT_SCHOOL_NAME,
+        textOverrides,
+        postcardConfig,
+        songSettings,
+        deletedSlides: Array.from(deletedSlides),
+      });
+      showToast('✅ Single-File Offline HTML downloaded! Double-click to run with zero Wi-Fi.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Offline HTML export failed.';
+      showToast(`⚠️ ${msg}`);
+    } finally {
+      setExportingFormat(null);
+    }
+  }, [deletedSlides, exportingFormat, postcardConfig, schoolName, showToast, songSettings, textOverrides]);
+
+  const handleExportPptx = useCallback(async () => {
+    if (exportingFormat) return;
+    setExportingFormat('pptx');
+    showToast('📊 Building PowerPoint (.pptx) with slides & Teacher Notes...');
+    try {
+      await exportPowerPointDeck({
+        schoolName: schoolName.trim() || DEFAULT_SCHOOL_NAME,
+        textOverrides,
+        postcardConfig,
+        songSettings,
+        deletedSlides: Array.from(deletedSlides),
+      });
+      showToast('✅ PowerPoint (.pptx) downloaded!');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'PowerPoint export failed.';
+      showToast(`⚠️ ${msg}`);
+    } finally {
+      setExportingFormat(null);
+    }
+  }, [deletedSlides, exportingFormat, postcardConfig, schoolName, showToast, songSettings, textOverrides]);
+
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen?.().catch(() => {
@@ -1857,6 +1979,10 @@ export default function App() {
         onUploadPostcardImage={handleUploadPostcardImage}
         onResetCustomPostcard={handleResetCustomPostcard}
         onCopyPostcardPreset={handleCopyPostcardPreset}
+        exportingFormat={exportingFormat}
+        isOfflineFileMode={typeof window !== 'undefined' && window.location.protocol === 'file:'}
+        onExportOfflineHtml={handleExportOfflineHtml}
+        onExportPptx={handleExportPptx}
       />
 
       {/* SLIDE NAVIGATOR MODAL */}

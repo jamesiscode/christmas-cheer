@@ -87,3 +87,19 @@ export interface ConfettiPiece {
   shape: 'rect' | 'circle' | 'star' | 'glyph';
   glyph?: string;
 }
+
+export interface BakedOfflineConfig {
+  schoolName?: string;
+  textOverrides?: Record<string, string>;
+  postcardConfig?: PostcardConfig;
+  songSettings?: Partial<SongSettings>;
+  deletedSlides?: number[];
+  exportedAt?: string;
+}
+
+declare global {
+  interface Window {
+    __YCPS_OFFLINE_SOUNDFONTS__?: Record<string, string>;
+    __YCPS_BAKED_CONFIG__?: BakedOfflineConfig;
+  }
+}
