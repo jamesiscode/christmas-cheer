@@ -1016,7 +1016,7 @@ export default function App() {
     // Pip Lock check on slides with hidden Pip (4, 12, 17, 23, 27)
     const pipId = SLIDE_PIP_MAP[currentSlide];
     if (pipLockEnabled && pipId && !pipFound.has(pipId)) {
-      showToast('🕵️ Find Pip first! (Teacher: turn off Pip Lock in Edit tab to skip)');
+      showToast('🕵️ Shh… Pip is hiding on this slide! Find Pip first!');
       SoundFX.playTryAgain();
       return;
     }
