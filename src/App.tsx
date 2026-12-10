@@ -346,25 +346,47 @@ export default function App() {
     };
   }, [clearConfettiTimers, clearSpinTimers]);
 
-  // Scale 1280x720 stage crisply to viewport
+  const isOfflineFileMode =
+    typeof window !== 'undefined' && window.location.protocol === 'file:';
+
+  // Scale 1280x720 stage uncapped for smartboards, keeping a 60px bottom safe strip online for Netlify's badge
   useEffect(() => {
+    const isBrowserFullscreen = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      if (document.fullscreenElement || doc.webkitFullscreenElement) return true;
+      return (
+        window.innerWidth >= window.screen.width - 4 &&
+        window.innerHeight >= window.screen.height - 4
+      );
+    };
+
     const updateScale = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const scale = Math.min((vw - 16) / 1280, (vh - 16 - 64) / 720, 1.35);
+      const fs = isBrowserFullscreen();
+      setIsFullscreen(fs);
+      const padX = fs ? 0 : 12;
+      const padTop = fs ? 0 : 12;
+      const bottomSafe = isOfflineFileMode ? (fs ? 0 : 12) : 60;
+      const scale = Math.min(
+        (vw - padX) / 1280,
+        (vh - padTop - bottomSafe) / 720,
+      );
       setStageScale(Math.max(0.25, scale));
     };
+
     updateScale();
     window.addEventListener('resize', updateScale);
-    return () => window.removeEventListener('resize', updateScale);
-  }, []);
-
-  // Fullscreen sync
-  useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+    window.addEventListener('orientationchange', updateScale);
+    document.addEventListener('fullscreenchange', updateScale);
+    document.addEventListener('webkitfullscreenchange', updateScale);
+    return () => {
+      window.removeEventListener('resize', updateScale);
+      window.removeEventListener('orientationchange', updateScale);
+      document.removeEventListener('fullscreenchange', updateScale);
+      document.removeEventListener('webkitfullscreenchange', updateScale);
+    };
+  }, [isOfflineFileMode]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -1325,6 +1347,7 @@ export default function App() {
         textOverrides,
         postcardConfig,
         songSettings,
+        deletedSlides: Array.from(deletedSlides),
         exportedAt: new Date().toISOString(),
       };
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
@@ -1340,7 +1363,119 @@ export default function App() {
     } catch {
       showToast('Export failed — please try again');
     }
-  }, [postcardConfig, schoolName, showToast, songSettings, textOverrides]);
+  }, [deletedSlides, postcardConfig, schoolName, showToast, songSettings, textOverrides]);
+
+  const handleImportBackup = useCallback(
+    (file: File) => {
+      if (file.size > 15 * 1024 * 1024) {
+        showToast('⚠️ JSON file is too large (max 15 MB)');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => {
+        showToast('⚠️ Could not read JSON file — please try again');
+      };
+      reader.onload = () => {
+        try {
+          if (typeof reader.result !== 'string') {
+            throw new Error('Empty file');
+          }
+          const raw: unknown = JSON.parse(reader.result);
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new Error('Invalid format');
+          }
+          const data = raw as Record<string, unknown>;
+          const hasRecognizedKey =
+            typeof data.schoolName === 'string' ||
+            (data.textOverrides !== undefined &&
+              typeof data.textOverrides === 'object' &&
+              !Array.isArray(data.textOverrides)) ||
+            (data.postcardConfig !== undefined &&
+              typeof data.postcardConfig === 'object' &&
+              Array.isArray((data.postcardConfig as { fields?: unknown }).fields)) ||
+            (data.songSettings !== undefined && typeof data.songSettings === 'object') ||
+            Array.isArray(data.deletedSlides);
+
+          if (!hasRecognizedKey) {
+            throw new Error('Unrecognized JSON');
+          }
+
+          if (typeof data.schoolName === 'string' && data.schoolName.trim()) {
+            const cleanSchool = data.schoolName.trim();
+            setSchoolName(cleanSchool);
+            try {
+              localStorage.setItem(STORAGE_SCHOOL_KEY, cleanSchool);
+            } catch {
+              // Ignore storage error
+            }
+          }
+
+          if (
+            data.textOverrides &&
+            typeof data.textOverrides === 'object' &&
+            !Array.isArray(data.textOverrides)
+          ) {
+            const cleanOverrides: Record<string, string> = {};
+            Object.entries(data.textOverrides as Record<string, unknown>).forEach(([k, v]) => {
+              if (typeof v === 'string') cleanOverrides[k] = v;
+            });
+            setTextOverrides(cleanOverrides);
+            try {
+              localStorage.setItem(STORAGE_TEXT_KEY, JSON.stringify(cleanOverrides));
+            } catch {
+              // Ignore storage error
+            }
+          }
+
+          if (data.songSettings && typeof data.songSettings === 'object') {
+            stopSongPlayback();
+            const cleanSongs = sanitizeSongSettings(
+              data.songSettings as Partial<SongSettings>,
+              DEFAULT_SONG_SETTINGS,
+            );
+            setSongSettings(cleanSongs);
+            saveSongSettings(cleanSongs);
+          }
+
+          if (
+            data.postcardConfig &&
+            typeof data.postcardConfig === 'object' &&
+            Array.isArray((data.postcardConfig as { fields?: unknown }).fields)
+          ) {
+            const preset = clonePostcardPreset(data.postcardConfig);
+            setPostcardConfig(preset);
+            savePostcardConfig(preset);
+          }
+
+          if (Array.isArray(data.deletedSlides)) {
+            const validDeleted = data.deletedSlides.filter(
+              (n): n is number =>
+                typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < TOTAL_SLIDES,
+            );
+            const nextDeleted = new Set(validDeleted);
+            if (nextDeleted.size < TOTAL_SLIDES) {
+              setDeletedSlides(nextDeleted);
+              if (nextDeleted.has(currentSlide)) {
+                for (let i = 0; i < TOTAL_SLIDES; i++) {
+                  if (!nextDeleted.has(i)) {
+                    setCurrentSlide(i);
+                    break;
+                  }
+                }
+              }
+            }
+          }
+
+          SoundFX.playSuccess();
+          showToast('✅ Lesson customizations imported & applied!');
+        } catch {
+          showToast('⚠️ Invalid JSON backup — choose a file exported from this lesson.');
+        }
+      };
+      reader.readAsText(file);
+    },
+    [currentSlide, savePostcardConfig, saveSongSettings, showToast, stopSongPlayback],
+  );
 
   const handleExportOfflineHtml = useCallback(async () => {
     if (exportingFormat) return;
@@ -1385,12 +1520,32 @@ export default function App() {
   }, [deletedSlides, exportingFormat, postcardConfig, schoolName, showToast, songSettings, textOverrides]);
 
   const toggleFullscreen = useCallback(() => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {
-        showToast('Fullscreen unavailable in preview frame');
-      });
-    } else {
-      document.exitFullscreen?.().catch(() => {});
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const rootEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    const activeFs = document.fullscreenElement || doc.webkitFullscreenElement;
+
+    if (!activeFs) {
+      const req = rootEl.requestFullscreen
+        ? rootEl.requestFullscreen()
+        : rootEl.webkitRequestFullscreen
+          ? Promise.resolve(rootEl.webkitRequestFullscreen())
+          : null;
+      if (req) {
+        req.catch(() => {
+          showToast('Tip: Press F11 or open the standalone / Offline HTML tab for full smartboard mode!');
+        });
+      } else {
+        showToast('Tip: Press F11 for full smartboard mode!');
+      }
+    } else if (document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    } else if (doc.webkitExitFullscreen) {
+      doc.webkitExitFullscreen();
     }
   }, [showToast]);
 
@@ -1590,7 +1745,12 @@ export default function App() {
   const displaySchoolName = schoolName.trim() || DEFAULT_SCHOOL_NAME;
 
   return (
-    <div id="stage-viewport">
+    <div
+      id="stage-viewport"
+      className={`${isFullscreen ? 'is-fullscreen' : ''} ${
+        !isOfflineFileMode ? 'has-bottom-clearance' : ''
+      }`.trim()}
+    >
       <div
         id="stage-scaler"
         className={isDarkSlide ? 'dark-hud' : ''}
@@ -1691,11 +1851,21 @@ export default function App() {
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="hud-chip btn-festive w-9 h-9 rounded-full flex items-center justify-center shadow-sm"
-              title="Fullscreen (F)"
+              className="hud-chip btn-festive px-3 py-1.5 rounded-full text-xs font-extrabold flex items-center gap-1.5 shadow-sm whitespace-nowrap"
+              title="Toggle Smartboard Fullscreen (F)"
               aria-label="Toggle Fullscreen"
             >
-              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              {isFullscreen ? (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Exit Full</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Fullscreen</span>
+                </>
+              )}
             </button>
           </div>
         </header>
@@ -1945,6 +2115,7 @@ export default function App() {
         onUpdateSchoolName={handleUpdateSchoolName}
         onResetAllActivities={handleResetAllActivities}
         onDownloadBackup={handleDownloadBackup}
+        onImportBackup={handleImportBackup}
         onDeleteCurrentSlide={handleDeleteCurrentSlide}
         onRestoreDeletedSlides={handleRestoreDeletedSlides}
         onToggleSfx={() => {
@@ -1980,7 +2151,7 @@ export default function App() {
         onResetCustomPostcard={handleResetCustomPostcard}
         onCopyPostcardPreset={handleCopyPostcardPreset}
         exportingFormat={exportingFormat}
-        isOfflineFileMode={typeof window !== 'undefined' && window.location.protocol === 'file:'}
+        isOfflineFileMode={isOfflineFileMode}
         onExportOfflineHtml={handleExportOfflineHtml}
         onExportPptx={handleExportPptx}
       />

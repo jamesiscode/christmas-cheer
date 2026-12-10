@@ -66,6 +66,7 @@ interface TeacherDrawerProps {
   onUpdateSchoolName: (val: string) => void;
   onResetAllActivities: () => void;
   onDownloadBackup: () => void;
+  onImportBackup: (file: File) => void;
   onDeleteCurrentSlide: () => void;
   onRestoreDeletedSlides: () => void;
   onToggleSfx: () => void;
@@ -110,6 +111,7 @@ export const TeacherDrawer: React.FC<TeacherDrawerProps> = ({
   onUpdateSchoolName,
   onResetAllActivities,
   onDownloadBackup,
+  onImportBackup,
   onDeleteCurrentSlide,
   onRestoreDeletedSlides,
   onToggleSfx,
@@ -602,15 +604,36 @@ export const TeacherDrawer: React.FC<TeacherDrawerProps> = ({
                 </div>
               </div>
 
-              {/* JSON Backup */}
-              <button
-                type="button"
-                onClick={onDownloadBackup}
-                className="btn-festive w-full py-2 px-3 rounded-xl bg-[#165B33] hover:bg-[#0F3D22] border border-emerald-700 text-white font-display font-bold text-xs flex items-center justify-center gap-2 whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>Export Lesson Customizations (JSON)</span>
-              </button>
+              {/* JSON Backup Export & Import */}
+              <div className="pt-1 space-y-1.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={onDownloadBackup}
+                    className="btn-festive py-2 px-2.5 rounded-xl bg-[#165B33] hover:bg-[#0F3D22] border border-emerald-700 text-white font-display font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>Export JSON</span>
+                  </button>
+                  <label className="btn-festive py-2 px-2.5 rounded-xl bg-emerald-900 hover:bg-emerald-800 border border-emerald-600 text-amber-200 font-display font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
+                    <span>Import JSON</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) onImportBackup(file);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+                <p className="text-[11px] text-emerald-200/85 leading-snug">
+                  Save or reload your school name, text edits, song settings, postcard &amp; skipped slides as a lightweight `.json` file.
+                </p>
+              </div>
             </div>
 
             {/* Pip Spots Cheat Sheet */}

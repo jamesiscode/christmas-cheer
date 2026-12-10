@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eraser, Pencil, Repeat, Sparkles } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Eraser, GripVertical, Repeat, Sparkles } from 'lucide-react';
 import { POSTCARD_BACK_IMG, POSTCARD_FRONT_IMG } from '../data/postcardAssets';
 import { PostcardConfig, PostcardField, PostcardSide } from '../types/presentation';
 import { CountdownTimer } from './CountdownTimer';
@@ -58,14 +59,30 @@ export const PostcardWorkshop: React.FC<PostcardWorkshopProps> = ({
   onPlayClick,
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const fieldRefs = useRef<Partial<Record<PostcardField['id'], HTMLDivElement | null>>>({});
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const wordDragCleanupRef = useRef<(() => void) | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const postcardSideRef = useRef(postcardSide);
   const [dragOverId, setDragOverId] = useState<PostcardField['id'] | null>(null);
   const [focusedFieldId, setFocusedFieldId] = useState<PostcardField['id']>('message');
+  const [draggingPhrase, setDraggingPhrase] = useState<{
+    text: string;
+    color: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    postcardSideRef.current = postcardSide;
+  }, [postcardSide]);
 
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
+      wordDragCleanupRef.current?.();
+      wordDragCleanupRef.current = null;
     };
   }, []);
 
@@ -207,6 +224,173 @@ export const PostcardWorkshop: React.FC<PostcardWorkshopProps> = ({
     );
   };
 
+  const dropPhraseOnField = (
+    id: PostcardField['id'],
+    phrase: string,
+    phraseColor?: string,
+  ) => {
+    const result = applyPhraseToField(id, phrase, phraseColor);
+    if (!result.alreadyPresent) {
+      onUpdateFieldText(id, result.nextText, {
+        color: result.color,
+        lineColors: result.lineColors,
+      });
+    }
+    onPlayClick();
+    const fieldLabel = id === 'message' ? 'Message' : id === 'to' ? 'To' : 'From';
+    onToast(
+      result.alreadyPresent
+        ? `“${phrase}” is already in ${fieldLabel}!`
+        : `Dropped “${phrase}” into ${fieldLabel}!`,
+    );
+  };
+
+  const findTargetFieldAtPoint = (
+    clientX: number,
+    clientY: number,
+    allowCardFallback: boolean,
+  ): PostcardField['id'] | null => {
+    const ids: PostcardField['id'][] = ['message', 'to', 'from'];
+    const pad = 16;
+    let bestId: PostcardField['id'] | null = null;
+    let bestDist = Infinity;
+
+    for (const id of ids) {
+      const el = fieldRefs.current[id];
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (
+        clientX >= rect.left - pad &&
+        clientX <= rect.right + pad &&
+        clientY >= rect.top - pad &&
+        clientY <= rect.bottom + pad
+      ) {
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const dist = Math.hypot(clientX - cx, clientY - cy);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestId = id;
+        }
+      }
+    }
+
+    if (bestId || !allowCardFallback) return bestId;
+
+    // If dropped on the postcard back just outside a box outline, snap to nearest field
+    const cardRect = cardRef.current?.getBoundingClientRect();
+    if (
+      cardRect &&
+      clientX >= cardRect.left &&
+      clientX <= cardRect.right &&
+      clientY >= cardRect.top &&
+      clientY <= cardRect.bottom
+    ) {
+      for (const id of ids) {
+        const el = fieldRefs.current[id];
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const dist = Math.hypot(clientX - cx, clientY - cy);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestId = id;
+        }
+      }
+    }
+    return bestId;
+  };
+
+  const handleWordChipPointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    phrase: string,
+    color: string,
+  ) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    wordDragCleanupRef.current?.();
+
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragging = false;
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 7) return;
+        dragging = true;
+        suppressNextClickRef.current = true;
+      }
+
+      setDraggingPhrase({ text: phrase, color, x: ev.clientX, y: ev.clientY });
+
+      const cardRect = cardRef.current?.getBoundingClientRect();
+      const overCard = Boolean(
+        cardRect &&
+          ev.clientX >= cardRect.left &&
+          ev.clientX <= cardRect.right &&
+          ev.clientY >= cardRect.top &&
+          ev.clientY <= cardRect.bottom,
+      );
+
+      if (overCard && postcardSideRef.current === 'front') {
+        onFlipSide();
+        setDragOverId(null);
+        return;
+      }
+
+      if (postcardSideRef.current === 'back') {
+        setDragOverId(findTargetFieldAtPoint(ev.clientX, ev.clientY, false));
+      } else {
+        setDragOverId(null);
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (wordDragCleanupRef.current === cleanup) {
+        wordDragCleanupRef.current = null;
+      }
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
+      if (dragging) {
+        const targetId =
+          postcardSideRef.current === 'back'
+            ? findTargetFieldAtPoint(ev.clientX, ev.clientY, true)
+            : null;
+        setDraggingPhrase(null);
+        setDragOverId(null);
+        if (targetId) {
+          dropPhraseOnField(targetId, phrase, color);
+        }
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 60);
+      }
+    };
+
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
+      setDraggingPhrase(null);
+      setDragOverId(null);
+      suppressNextClickRef.current = false;
+    };
+
+    wordDragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+
   const handleDropOnField = (e: React.DragEvent, id: PostcardField['id']) => {
     e.preventDefault();
     e.stopPropagation();
@@ -230,15 +414,7 @@ export const PostcardWorkshop: React.FC<PostcardWorkshopProps> = ({
     }
     if (!phrase) return;
 
-    const result = applyPhraseToField(id, phrase, phraseColor);
-    if (!result.alreadyPresent) {
-      onUpdateFieldText(id, result.nextText, {
-        color: result.color,
-        lineColors: result.lineColors,
-      });
-    }
-    onPlayClick();
-    onToast(result.alreadyPresent ? `“${phrase}” is already in Message!` : `Added: ${phrase}`);
+    dropPhraseOnField(id, phrase, phraseColor);
   };
 
   const handleManualMessageChange = (field: PostcardField, nextText: string) => {
@@ -335,27 +511,32 @@ export const PostcardWorkshop: React.FC<PostcardWorkshopProps> = ({
               Drag or tap any phrase to model on screen!
             </p>
             <div className="space-y-2 font-display text-[20px] font-bold">
-              {wordBankBoxes.map((item, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData('text/plain', item.text);
-                    e.dataTransfer.setData(
-                      'application/x-postcard-phrase',
-                      JSON.stringify({ text: item.text, color: item.color }),
-                    );
-                    e.dataTransfer.effectAllowed = 'copy';
-                  }}
-                  onClick={() => handleChipClick(item.text, item.color, idx)}
-                  className="btn-festive w-full text-left bg-white px-3.5 py-2 rounded-xl shadow-sm border border-black/5 hover:border-amber-400 flex items-center justify-between gap-2"
-                  style={{ color: item.color }}
-                >
-                  <span className="truncate">{item.text}</span>
-                  <Pencil className="w-3.5 h-3.5 opacity-40 shrink-0" />
-                </button>
-              ))}
+              {wordBankBoxes.map((item, idx) => {
+                const isBeingDragged = draggingPhrase?.text === item.text;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onPointerDown={(e) => handleWordChipPointerDown(e, item.text, item.color)}
+                    onClick={() => {
+                      if (suppressNextClickRef.current) {
+                        suppressNextClickRef.current = false;
+                        return;
+                      }
+                      handleChipClick(item.text, item.color, idx);
+                    }}
+                    className={`btn-festive touch-none select-none cursor-grab active:cursor-grabbing w-full text-left bg-white px-3.5 py-2 rounded-xl shadow-sm border flex items-center justify-between gap-2 transition ${
+                      isBeingDragged
+                        ? 'opacity-45 border-amber-400 scale-[0.98]'
+                        : 'border-black/5 hover:border-amber-400'
+                    }`}
+                    style={{ color: item.color }}
+                  >
+                    <span className="truncate">{item.text}</span>
+                    <GripVertical className="w-4 h-4 opacity-40 shrink-0" />
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -410,9 +591,13 @@ export const PostcardWorkshop: React.FC<PostcardWorkshopProps> = ({
                 const hasMultiColors = new Set(lineColors).size > 1;
                 const singleFieldColor = lineColors[0] || field.color || DEFAULT_INK;
 
+                const isPhraseDragging = draggingPhrase !== null;
                 return (
                   <div
                     key={field.id}
+                    ref={(el) => {
+                      fieldRefs.current[field.id] = el;
+                    }}
                     onPointerDown={(e) => handlePointerDownFieldDrag(e, field)}
                     onDragOver={(e) => {
                       e.preventDefault();
@@ -428,19 +613,33 @@ export const PostcardWorkshop: React.FC<PostcardWorkshopProps> = ({
                     className={`postcard-draggable absolute px-2.5 py-1 rounded-xl transition-all ${
                       canRepositionFields
                         ? 'cursor-move touch-none border-2 border-dashed border-amber-500/90 bg-[#FFFDF7]/85 shadow-md'
-                        : postcardConfig.showGuides && postcardConfig.imageUrl
-                          ? 'border-2 border-dashed border-[#D8CFC2]/70'
-                          : 'border-2 border-transparent'
-                    } ${isDragOver ? 'outline-dashed outline-3 outline-[#D62828] bg-amber-50/85' : ''}`}
+                        : isDragOver
+                          ? 'border-2 border-[#D62828] ring-4 ring-amber-300/80 bg-amber-50/90 scale-[1.02] shadow-md'
+                          : isPhraseDragging
+                            ? 'border-2 border-dashed border-amber-400/90 bg-[#FFFDF7]/65'
+                            : postcardConfig.showGuides && postcardConfig.imageUrl
+                              ? 'border-2 border-dashed border-[#D8CFC2]/70'
+                              : 'border-2 border-transparent'
+                    }`}
                     style={{
                       left: `${field.x}%`,
                       top: `${field.y}%`,
                       width: `${field.w}%`,
                     }}
                   >
-                    {canRepositionFields && (
-                      <span className="inline-block px-1.5 py-0.5 rounded bg-amber-100/95 text-amber-900 font-extrabold text-[10px] uppercase mb-0.5 select-none">
-                        {field.label} (Drag Box)
+                    {(canRepositionFields || isPhraseDragging) && (
+                      <span
+                        className={`inline-block px-1.5 py-0.5 rounded font-extrabold text-[10px] uppercase mb-0.5 select-none ${
+                          isDragOver
+                            ? 'bg-[#D62828] text-white'
+                            : 'bg-amber-100/95 text-amber-900'
+                        }`}
+                      >
+                        {canRepositionFields
+                          ? `${field.label} (Drag Box)`
+                          : isDragOver
+                            ? `Drop in ${field.label}`
+                            : field.label}
                       </span>
                     )}
                     {field.id === 'message' ? (
@@ -532,6 +731,24 @@ export const PostcardWorkshop: React.FC<PostcardWorkshopProps> = ({
           )}
         </div>
       </div>
+
+      {draggingPhrase &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            aria-hidden="true"
+            className="fixed top-0 left-0 z-[9999] pointer-events-none select-none px-4 py-2.5 rounded-2xl bg-white shadow-2xl border-2 font-display font-bold text-xl flex items-center gap-2 whitespace-nowrap"
+            style={{
+              color: draggingPhrase.color,
+              borderColor: draggingPhrase.color,
+              transform: `translate3d(${draggingPhrase.x}px, ${draggingPhrase.y}px, 0) translate(-50%, -65%) scale(1.06)`,
+            }}
+          >
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>{draggingPhrase.text}</span>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };
