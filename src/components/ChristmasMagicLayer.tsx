@@ -353,7 +353,7 @@ export const ChristmasMagicLayer: React.FC<{ burst: ChristmasMagicBurst | null }
 
       {/* 2. Flying Santa Sleigh + Reindeer + Rudolph */}
       {showSleigh && (
-        <div className="absolute top-10 left-0 anim-sleigh-fly">
+        <div className="absolute top-[230px] left-0 anim-sleigh-fly">
           <svg width="450" height="175" viewBox="0 0 450 175" className="drop-shadow-2xl">
             <path
               d="M0,118 Q95,90 190,104"

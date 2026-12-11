@@ -56,6 +56,10 @@ export const PipPeekHotspot: React.FC<PipPeekProps> = ({
     onPipFound?.(spotId);
   };
 
+  if (isFound) {
+    return null;
+  }
+
   return (
     <g
       className={`pip-hotspot ${isFound ? 'found' : ''}`}
@@ -987,10 +991,11 @@ export const MittensSvg: React.FC = () => {
   );
 };
 
-export const CarolersSvg: React.FC<{ pip5Found?: boolean; onPipFound?: (id: PipSpotId) => void }> = ({
-  pip5Found = false,
-  onPipFound,
-}) => {
+export const CarolersSvg: React.FC<{
+  showPip5?: boolean;
+  pip5Found?: boolean;
+  onPipFound?: (id: PipSpotId) => void;
+}> = ({ showPip5 = true, pip5Found = false, onPipFound }) => {
   const p = useId().replace(/:/g, '');
   return (
     <svg viewBox="0 0 380 340" className="w-full h-full" role="img" aria-label="Happy Children Singing Christmas Carols">
@@ -1030,7 +1035,9 @@ export const CarolersSvg: React.FC<{ pip5Found?: boolean; onPipFound?: (id: PipS
       <text x="72" y="88" fontSize="34" fill="#FDE68A" className="anim-float">♪</text>
       <text x="190" y="64" fontSize="38" fill="#FEF3C7" className="anim-float">♫</text>
       <text x="300" y="92" fontSize="34" fill="#FDE68A" className="anim-float">♪</text>
-      <PipPeekHotspot spotId={5} x={320} y={60} scale={0.5} rot={8} isFound={pip5Found} onPipFound={onPipFound} />
+      {showPip5 && (
+        <PipPeekHotspot spotId={5} x={320} y={60} scale={0.5} rot={8} isFound={pip5Found} onPipFound={onPipFound} />
+      )}
     </svg>
   );
 };

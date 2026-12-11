@@ -16,6 +16,7 @@ export interface SongSettings {
   repeatedSongId: SongId;
   repeatCount: SongPlayRepeatCount;
   tempo: number;
+  volume: number;
 }
 
 export type DrawerTab = 'guide' | 'editor';

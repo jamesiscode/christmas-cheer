@@ -36,12 +36,15 @@ import {
   Square,
   Star,
   ThumbsUp,
+  Volume2,
+  VolumeX,
   Wand2,
   Wind,
 } from 'lucide-react';
 import { getSlideText } from '../data/slideDefaults';
 import { resolveSlideSongId, SONG_CATALOG } from '../data/songs';
 import { PIP_SPOTS } from '../data/teacherNotes';
+import { DEFAULT_SONG_VOLUME } from '../utils/soundFx';
 import {
   MagicMode,
   PipSpotId,
@@ -93,6 +96,7 @@ export interface SlidesDeckProps {
   repeatedSongId: SongId;
   songRepeatCount: SongPlayRepeatCount;
   songTempo: number;
+  songVolume: number;
   storyCheckSolved: { 1: boolean; 2: boolean };
   actionActiveIdx: number | null;
   usedActions: number[];
@@ -117,6 +121,7 @@ export interface SlidesDeckProps {
   onRestartSong: () => void;
   onStopSong: () => void;
   onChangeSongTempo: (tempo: number, immediate?: boolean) => void;
+  onChangeSongVolume: (volume: number) => void;
   onAnswerStoryCheck: (qNum: 1 | 2, isCorrect: boolean) => void;
   onSpinAction: () => void;
   onSelectAction: (idx: number) => void;
@@ -175,6 +180,7 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
     repeatedSongId,
     songRepeatCount,
     songTempo,
+    songVolume,
     storyCheckSolved,
     actionActiveIdx,
     usedActions,
@@ -199,6 +205,15 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
 
   const popTimerRef = useRef<number | null>(null);
   const wrongTimersRef = useRef<Record<string, number>>({});
+  const lastNonZeroVolumeRef = useRef<number>(
+    songVolume > 0 ? songVolume : DEFAULT_SONG_VOLUME,
+  );
+
+  useEffect(() => {
+    if (songVolume > 0) {
+      lastNonZeroVolumeRef.current = songVolume;
+    }
+  }, [songVolume]);
 
   const clearTransientTimers = () => {
     if (popTimerRef.current !== null) {
@@ -262,10 +277,10 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
     const actionTip = getSlideText(textOverrides, songMeta.originalSlideIdx, songMeta.tipKey);
     const lyricFontClass =
       effectiveSongId === 'jingle'
-        ? 'text-[32px] space-y-2.5'
+        ? 'text-[31px] space-y-2'
         : effectiveSongId === 'rudolph'
-          ? 'text-[30px] space-y-3'
-          : 'text-[31px] space-y-3';
+          ? 'text-[29px] space-y-2'
+          : 'text-[30px] space-y-2';
 
     const TipIcon =
       songMeta.tipIcon === 'bell' ? Bell : songMeta.tipIcon === 'hand' ? Hand : Sparkles;
@@ -275,6 +290,8 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
     const tempoPct = Math.round(songTempo * 100);
     const tempoLabel =
       tempoPct <= 85 ? 'Slow' : tempoPct >= 112 ? 'Fast' : 'Normal';
+    const volumePct = Math.round(songVolume * 100);
+    const isSongMuted = volumePct === 0;
 
     return (
       <section className="slide-container">
@@ -400,7 +417,11 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
                 />
               )}
               {effectiveSongId === 'wish' && (
-                <CarolersSvg pip5Found={pipFound.has(5)} onPipFound={props.onPipFound} />
+                <CarolersSvg
+                  showPip5={showPip5OnSlide}
+                  pip5Found={pipFound.has(5)}
+                  onPipFound={props.onPipFound}
+                />
               )}
             </div>
             <p
@@ -412,9 +433,9 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
               <span>{actionTip}</span>
             </p>
           </div>
-          <div className="anim-up delay-2 flex-[1.2] h-[440px] flex flex-col justify-between gap-3">
+          <div className="anim-up delay-2 flex-[1.2] h-[440px] flex flex-col justify-between gap-2.5">
             <div
-              className={`flex-1 bg-[#F5EFE6] rounded-3xl px-7 py-5 flex flex-col justify-center font-display font-bold text-[#1C2A22] ${lyricFontClass}`}
+              className={`flex-1 bg-[#F5EFE6] rounded-3xl px-7 py-4 flex flex-col justify-center font-display font-bold text-[#1C2A22] ${lyricFontClass}`}
             >
               {songMeta.lyricKeys.map((k, idx) => {
                 const isLastHighlight =
@@ -432,71 +453,165 @@ export const SlidesDeck: React.FC<SlidesDeckProps> = (props) => {
               })}
             </div>
 
-            {/* Live Facilitator Tempo Bar */}
-            <div className="bg-[#F5EFE6] border border-[#E4DACB] rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 shrink-0">
-                <Gauge className="w-4 h-4 text-[#165B33]" />
-                <span className="font-display font-bold text-sm text-[#165B33] whitespace-nowrap">
-                  Tempo
-                </span>
-                <span className="text-xs font-extrabold tabular-nums text-[#B45309] whitespace-nowrap">
-                  {tempoPct}% · {tempoLabel}
-                </span>
+            {/* Live Facilitator Tempo & Volume Controls */}
+            <div className="bg-[#F5EFE6] border border-[#E4DACB] rounded-2xl px-4 py-2 space-y-1.5">
+              {/* Tempo row */}
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 shrink-0 min-w-[148px]">
+                  <Gauge className="w-4 h-4 text-[#165B33]" />
+                  <span className="font-display font-bold text-sm text-[#165B33] whitespace-nowrap">
+                    Tempo
+                  </span>
+                  <span className="text-xs font-extrabold tabular-nums text-[#B45309] whitespace-nowrap">
+                    {tempoPct}% · {tempoLabel}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-1 max-w-[230px]">
+                  <button
+                    type="button"
+                    aria-label="Decrease song tempo"
+                    disabled={songTempo <= 0.7}
+                    onClick={() => props.onChangeSongTempo(songTempo - 0.05, true)}
+                    className="w-7 h-7 rounded-lg bg-white border border-[#D8CFC2] text-[#165B33] hover:bg-emerald-50 disabled:opacity-40 flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    type="range"
+                    aria-label="Song tempo slider"
+                    min={0.7}
+                    max={1.3}
+                    step={0.05}
+                    value={songTempo}
+                    onChange={(e) => props.onChangeSongTempo(Number(e.target.value), false)}
+                    className="w-full accent-[#165B33] cursor-pointer h-2"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Increase song tempo"
+                    disabled={songTempo >= 1.3}
+                    onClick={() => props.onChangeSongTempo(songTempo + 0.05, true)}
+                    className="w-7 h-7 rounded-lg bg-white border border-[#D8CFC2] text-[#165B33] hover:bg-emerald-50 disabled:opacity-40 flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {[
+                    { label: 'Slow', val: 0.8 },
+                    { label: 'Normal', val: 1.0 },
+                    { label: 'Fast', val: 1.15 },
+                  ].map((preset) => {
+                    const active = Math.abs(songTempo - preset.val) < 0.025;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => props.onChangeSongTempo(preset.val, true)}
+                        className={`px-2.5 py-1 rounded-lg font-display font-bold text-xs transition cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-[#165B33] text-white shadow-sm'
+                            : 'bg-white text-[#1C2A22] border border-[#D8CFC2] hover:bg-emerald-50'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div className="flex items-center gap-1.5 flex-1 max-w-[230px]">
-                <button
-                  type="button"
-                  aria-label="Decrease song tempo"
-                  disabled={songTempo <= 0.7}
-                  onClick={() => props.onChangeSongTempo(songTempo - 0.05, true)}
-                  className="w-7 h-7 rounded-lg bg-white border border-[#D8CFC2] text-[#165B33] hover:bg-emerald-50 disabled:opacity-40 flex items-center justify-center cursor-pointer shrink-0"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <input
-                  type="range"
-                  aria-label="Song tempo slider"
-                  min={0.7}
-                  max={1.3}
-                  step={0.05}
-                  value={songTempo}
-                  onChange={(e) => props.onChangeSongTempo(Number(e.target.value), false)}
-                  className="w-full accent-[#165B33] cursor-pointer h-2"
-                />
-                <button
-                  type="button"
-                  aria-label="Increase song tempo"
-                  disabled={songTempo >= 1.3}
-                  onClick={() => props.onChangeSongTempo(songTempo + 0.05, true)}
-                  className="w-7 h-7 rounded-lg bg-white border border-[#D8CFC2] text-[#165B33] hover:bg-emerald-50 disabled:opacity-40 flex items-center justify-center cursor-pointer shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
+              {/* Volume row */}
+              <div className="pt-1.5 border-t border-[#E4DACB]/80 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 shrink-0 min-w-[148px]">
+                  <button
+                    type="button"
+                    aria-label={isSongMuted ? 'Unmute song volume' : 'Mute song volume'}
+                    onClick={() =>
+                      props.onChangeSongVolume(
+                        isSongMuted ? lastNonZeroVolumeRef.current : 0,
+                      )
+                    }
+                    className={`w-6 h-6 rounded-md flex items-center justify-center transition cursor-pointer shrink-0 ${
+                      isSongMuted
+                        ? 'bg-red-100 text-[#D62828] hover:bg-red-200'
+                        : 'text-[#165B33] hover:bg-white'
+                    }`}
+                  >
+                    {isSongMuted ? (
+                      <VolumeX className="w-4 h-4" />
+                    ) : (
+                      <Volume2 className="w-4 h-4" />
+                    )}
+                  </button>
+                  <span className="font-display font-bold text-sm text-[#165B33] whitespace-nowrap">
+                    Volume
+                  </span>
+                  <span
+                    className={`text-xs font-extrabold tabular-nums whitespace-nowrap ${
+                      isSongMuted ? 'text-[#D62828]' : 'text-[#B45309]'
+                    }`}
+                  >
+                    {isSongMuted ? 'Muted' : `${volumePct}%`}
+                  </span>
+                </div>
 
-              <div className="flex items-center gap-1 shrink-0">
-                {[
-                  { label: 'Slow', val: 0.8 },
-                  { label: 'Normal', val: 1.0 },
-                  { label: 'Fast', val: 1.15 },
-                ].map((preset) => {
-                  const active = Math.abs(songTempo - preset.val) < 0.025;
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => props.onChangeSongTempo(preset.val, true)}
-                      className={`px-2.5 py-1 rounded-lg font-display font-bold text-xs transition cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'bg-[#165B33] text-white shadow-sm'
-                          : 'bg-white text-[#1C2A22] border border-[#D8CFC2] hover:bg-emerald-50'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
+                <div className="flex items-center gap-1.5 flex-1 max-w-[230px]">
+                  <button
+                    type="button"
+                    aria-label="Decrease song volume"
+                    disabled={songVolume <= 0}
+                    onClick={() => props.onChangeSongVolume(songVolume - 0.1)}
+                    className="w-7 h-7 rounded-lg bg-white border border-[#D8CFC2] text-[#165B33] hover:bg-emerald-50 disabled:opacity-40 flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    type="range"
+                    aria-label="Song volume slider"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={songVolume}
+                    onChange={(e) => props.onChangeSongVolume(Number(e.target.value))}
+                    className="w-full accent-[#D62828] cursor-pointer h-2"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Increase song volume"
+                    disabled={songVolume >= 1}
+                    onClick={() => props.onChangeSongVolume(songVolume + 0.1)}
+                    className="w-7 h-7 rounded-lg bg-white border border-[#D8CFC2] text-[#165B33] hover:bg-emerald-50 disabled:opacity-40 flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {[
+                    { label: 'Quiet', val: 0.4 },
+                    { label: 'Med', val: 0.75 },
+                    { label: 'Max', val: 1.0 },
+                  ].map((preset) => {
+                    const active = Math.abs(songVolume - preset.val) < 0.03;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => props.onChangeSongVolume(preset.val)}
+                        className={`px-2.5 py-1 rounded-lg font-display font-bold text-xs transition cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-[#D62828] text-white shadow-sm'
+                            : 'bg-white text-[#1C2A22] border border-[#D8CFC2] hover:bg-red-50'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </div>

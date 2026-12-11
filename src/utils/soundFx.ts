@@ -3,10 +3,16 @@ import { MagicMode, SongAudioMode, SongId, SongPlayRepeatCount } from '../types/
 
 export const MIN_SONG_TEMPO = 0.7;
 export const MAX_SONG_TEMPO = 1.3;
+export const DEFAULT_SONG_VOLUME = 0.85;
 
 export function clampSongTempo(tempo: number): number {
   if (!Number.isFinite(tempo)) return 1.0;
   return Math.round(Math.min(MAX_SONG_TEMPO, Math.max(MIN_SONG_TEMPO, tempo)) * 100) / 100;
+}
+
+export function clampSongVolume(volume: number): number {
+  if (!Number.isFinite(volume)) return DEFAULT_SONG_VOLUME;
+  return Math.round(Math.min(1, Math.max(0, volume)) * 100) / 100;
 }
 
 function shiftNoteOctave(note: string, deltaOctaves: number): string {
@@ -89,12 +95,15 @@ class SoundEngine {
   private playGeneration = 0;
   private sfBand: SoundfontBand | null = null;
   private sfLoadingPromise: Promise<SoundfontBand | null> | null = null;
+  private songOutputGain: GainNode | null = null;
+  private songOutputGainCtx: AudioContext | null = null;
 
   public soundEnabled = true;
   public sfxEnabled = true;
   public musicEnabled = true;
   public songAudioMode: SongAudioMode = 'soundfont';
   public songTempo = 0.95;
+  public songVolume = DEFAULT_SONG_VOLUME;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -105,6 +114,8 @@ class SoundEngine {
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!AudioCtx) return null;
         this.ctx = new AudioCtx();
+        this.songOutputGain = null;
+        this.songOutputGainCtx = null;
         this.disposeSoundfontBand();
       }
       if (this.ctx.state === 'suspended') {
@@ -114,6 +125,29 @@ class SoundEngine {
     } catch {
       this.ctx = null;
       return null;
+    }
+  }
+
+  private getSongDestination(ctx: AudioContext): AudioNode {
+    if (!this.songOutputGain || this.songOutputGainCtx !== ctx) {
+      const bus = ctx.createGain();
+      bus.gain.setValueAtTime(this.songVolume, ctx.currentTime);
+      bus.connect(ctx.destination);
+      this.songOutputGain = bus;
+      this.songOutputGainCtx = ctx;
+    }
+    return this.songOutputGain;
+  }
+
+  public setSongVolume(rawVolume: number) {
+    const vol = clampSongVolume(rawVolume);
+    this.songVolume = vol;
+    if (this.songOutputGain && this.ctx && this.songOutputGainCtx === this.ctx) {
+      try {
+        this.songOutputGain.gain.setTargetAtTime(vol, this.ctx.currentTime, 0.02);
+      } catch {
+        this.songOutputGain.gain.setValueAtTime(vol, this.ctx.currentTime);
+      }
     }
   }
 
@@ -171,16 +205,17 @@ class SoundEngine {
 
     this.sfLoadingPromise = (async () => {
       try {
+        const songDest = this.getSongDestination(ctx);
         const masterGain = ctx.createGain();
         masterGain.gain.setValueAtTime(0.95, ctx.currentTime);
-        masterGain.connect(ctx.destination);
+        masterGain.connect(songDest);
 
         const reverbNode = this.createWarmHallReverb(ctx);
         if (reverbNode) {
           const wetGain = ctx.createGain();
           wetGain.gain.setValueAtTime(0.22, ctx.currentTime);
           reverbNode.connect(wetGain);
-          wetGain.connect(ctx.destination);
+          wetGain.connect(songDest);
           masterGain.connect(reverbNode);
         }
 
@@ -354,7 +389,7 @@ class SoundEngine {
     osc2.connect(osc2Gain);
     osc2Gain.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getSongDestination(ctx));
 
     this.activeOscillators.add(osc1);
     this.activeOscillators.add(osc2);
@@ -398,7 +433,7 @@ class SoundEngine {
 
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getSongDestination(ctx));
 
     this.activeOscillators.add(osc);
     osc.onended = () => {
@@ -428,7 +463,7 @@ class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getSongDestination(ctx));
 
     this.activeOscillators.add(osc);
     osc.onended = () => {
@@ -456,7 +491,7 @@ class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.14);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getSongDestination(ctx));
 
     this.activeOscillators.add(osc);
     osc.onended = () => {
@@ -489,7 +524,7 @@ class SoundEngine {
 
     noise.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getSongDestination(ctx));
 
     this.activeOscillators.add(noise);
     noise.onended = () => {
@@ -512,7 +547,7 @@ class SoundEngine {
       pingGain.gain.linearRampToValueAtTime(0.015, startTime + 0.005);
       pingGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.09);
       ping.connect(pingGain);
-      pingGain.connect(ctx.destination);
+      pingGain.connect(this.getSongDestination(ctx));
       this.activeOscillators.add(ping);
       ping.onended = () => {
         this.activeOscillators.delete(ping);
@@ -538,7 +573,7 @@ class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.075);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getSongDestination(ctx));
 
     this.activeOscillators.add(osc);
     osc.onended = () => {
@@ -558,6 +593,7 @@ class SoundEngine {
     volume = 0.16,
     wave: OscillatorType = 'triangle',
     endFreq?: number,
+    toSongBus = false,
   ) {
     const ctx = this.ctx;
     if (!ctx) return;
@@ -575,7 +611,7 @@ class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + Math.max(0.05, duration));
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(toSongBus ? this.getSongDestination(ctx) : ctx.destination);
 
     this.activeOscillators.add(osc);
     osc.onended = () => {
@@ -1685,7 +1721,7 @@ class SoundEngine {
           );
           specs.forEach((n) => {
             const f = NOTE_FREQS[n];
-            if (f) this.playTone(f, ctxTime, dur, 0.16, 'triangle');
+            if (f) this.playTone(f, ctxTime, dur, 0.16, 'triangle', undefined, true);
           });
         }
         noteOffset += step || 0.28;

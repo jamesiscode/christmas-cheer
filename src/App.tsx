@@ -6,6 +6,7 @@ import {
   LayoutGrid,
   Maximize2,
   Minimize2,
+  Play,
   Plus,
   Presentation,
   RotateCcw,
@@ -25,6 +26,7 @@ import { SlidesDeck } from './components/SlidesDeck';
 import { TeacherDrawer } from './components/TeacherDrawer';
 import {
   isSongSlideIndex,
+  resolveSlideSongId,
   SONG_CATALOG,
   STORAGE_SONG_SETTINGS_KEY,
 } from './data/songs';
@@ -54,7 +56,12 @@ import {
   SongRepeatMode,
   SongSettings,
 } from './types/presentation';
-import { clampSongTempo, SoundFX } from './utils/soundFx';
+import {
+  clampSongTempo,
+  clampSongVolume,
+  DEFAULT_SONG_VOLUME,
+  SoundFX,
+} from './utils/soundFx';
 import { exportOfflineHtml, exportPowerPointDeck } from './utils/exportDeck';
 
 const TOTAL_SLIDES = TEACHER_NOTES.length; // 29
@@ -88,6 +95,7 @@ const DEFAULT_SONG_SETTINGS: SongSettings = {
   repeatedSongId: 'jingle',
   repeatCount: 1, // Default: repeats 1x (total of 2 playthroughs)
   tempo: 0.95,
+  volume: DEFAULT_SONG_VOLUME,
 };
 
 function sanitizeSongSettings(
@@ -121,7 +129,9 @@ function sanitizeSongSettings(
       : fallback.repeatCount;
   const tempo =
     typeof parsed.tempo === 'number' ? clampSongTempo(parsed.tempo) : fallback.tempo;
-  return { audioMode, repeatMode, repeatedSongId, repeatCount, tempo };
+  const volume =
+    typeof parsed.volume === 'number' ? clampSongVolume(parsed.volume) : fallback.volume;
+  return { audioMode, repeatMode, repeatedSongId, repeatCount, tempo, volume };
 }
 
 function loadInitialSongSettings(): SongSettings {
@@ -269,6 +279,7 @@ export default function App() {
   const [songLoading, setSongLoading] = useState(false);
   const songPausedOffsetRef = useRef(0);
   const tempoResyncTimerRef = useRef<number | null>(null);
+  const [playedSongSlides, setPlayedSongSlides] = useState<Set<number>>(() => new Set());
   const [storyCheckSolved, setStoryCheckSolved] = useState<{ 1: boolean; 2: boolean }>({ 1: false, 2: false });
   const [actionRound, setActionRound] = useState(0);
   const [usedActions, setUsedActions] = useState<number[]>([]);
@@ -316,6 +327,7 @@ export default function App() {
     SoundFX.musicEnabled = musicEnabled;
     SoundFX.songAudioMode = songSettings.audioMode;
     SoundFX.songTempo = songSettings.tempo;
+    SoundFX.setSongVolume(songSettings.volume);
     if (!soundEnabled || !musicEnabled) {
       SoundFX.stopAllSongs();
       songPausedOffsetRef.current = 0;
@@ -325,7 +337,14 @@ export default function App() {
       setSongPlaybackStatus('idle');
       setSongCurrentPass(null);
     }
-  }, [soundEnabled, sfxEnabled, musicEnabled, songSettings.audioMode, songSettings.tempo]);
+  }, [
+    soundEnabled,
+    sfxEnabled,
+    musicEnabled,
+    songSettings.audioMode,
+    songSettings.tempo,
+    songSettings.volume,
+  ]);
 
   // Preload offline SoundFont instruments before the teacher reaches a song slide
   useEffect(() => {
@@ -525,6 +544,14 @@ export default function App() {
       if (started) {
         setPlayingSong(songId);
         setSongPlaybackStatus('playing');
+        if (isSongSlideIndex(currentSlide)) {
+          setPlayedSongSlides((prev) => {
+            if (prev.has(currentSlide)) return prev;
+            const next = new Set(prev);
+            next.add(currentSlide);
+            return next;
+          });
+        }
       } else {
         songPausedOffsetRef.current = 0;
         setSongLoading(false);
@@ -536,6 +563,7 @@ export default function App() {
       }
     },
     [
+      currentSlide,
       musicEnabled,
       showToast,
       songSettings.audioMode,
@@ -634,6 +662,19 @@ export default function App() {
       }
     },
     [playingSong, saveSongSettings, songPlaybackStatus, startSongFromOffset],
+  );
+
+  const handleChangeSongVolume = useCallback(
+    (rawVolume: number) => {
+      const volume = clampSongVolume(rawVolume);
+      SoundFX.setSongVolume(volume);
+      setSongSettings((prev) => {
+        const next: SongSettings = { ...prev, volume };
+        saveSongSettings(next);
+        return next;
+      });
+    },
+    [saveSongSettings],
   );
 
   const handleChangeSongRepeatMode = useCallback(
@@ -997,6 +1038,7 @@ export default function App() {
     setConfetti([]);
     setIsSpinningAction(false);
     setPipFound(new Set());
+    setPlayedSongSlides(new Set());
     setStoryCheckSolved({ 1: false, 2: false });
     setActionRound(0);
     setUsedActions([]);
@@ -1035,7 +1077,17 @@ export default function App() {
       document.activeElement.blur();
     }
 
-    // Pip Lock check on slides with hidden Pip (4, 12, 17, 23, 27)
+    if (isSongSlideIndex(currentSlide) && !playedSongSlides.has(currentSlide)) {
+      const effectiveSongId = resolveSlideSongId(
+        currentSlide,
+        songSettings.repeatMode,
+        songSettings.repeatedSongId,
+      );
+      handlePlaySong(effectiveSongId);
+      return;
+    }
+
+    // Pip Lock check on slides with hidden Pip (3, 11, 16, 22, 26)
     const pipId = SLIDE_PIP_MAP[currentSlide];
     if (pipLockEnabled && pipId && !pipFound.has(pipId)) {
       showToast('🕵️ Shh… Pip is hiding on this slide! Find Pip first!');
@@ -1094,6 +1146,7 @@ export default function App() {
     handleCheckOddOneOut,
     handleCheckPattern,
     handleOpenFinaleGift,
+    handlePlaySong,
     handleResetAllActivities,
     handleRevealNextClue,
     handleSpinAction,
@@ -1102,8 +1155,11 @@ export default function App() {
     patternSolved,
     pipFound,
     pipLockEnabled,
+    playedSongSlides,
     reindeerOrder.length,
     showToast,
+    songSettings.repeatMode,
+    songSettings.repeatedSongId,
     storyCheckSolved,
   ]);
 
@@ -1650,6 +1706,14 @@ export default function App() {
 
   // Smart Next Button Cue
   const renderNextCue = () => {
+    if (isSongSlideIndex(currentSlide) && !playedSongSlides.has(currentSlide)) {
+      return (
+        <>
+          <Play className="w-5 h-5 fill-current" />
+          <span>Play</span>
+        </>
+      );
+    }
     if (currentSlide === 13) {
       if (!storyCheckSolved[1]) {
         return (
@@ -1943,6 +2007,7 @@ export default function App() {
             repeatedSongId={songSettings.repeatedSongId}
             songRepeatCount={songSettings.repeatCount}
             songTempo={songSettings.tempo}
+            songVolume={songSettings.volume}
             storyCheckSolved={storyCheckSolved}
             actionActiveIdx={actionActiveIdx}
             usedActions={usedActions}
@@ -1967,6 +2032,7 @@ export default function App() {
             onRestartSong={handleRestartSong}
             onStopSong={stopSongPlayback}
             onChangeSongTempo={handleChangeSongTempo}
+            onChangeSongVolume={handleChangeSongVolume}
             onAnswerStoryCheck={handleAnswerStoryCheck}
             onSpinAction={handleSpinAction}
             onSelectAction={handleSelectAction}
@@ -2059,6 +2125,7 @@ export default function App() {
 
           <div className="flex items-center gap-2.5 pointer-events-auto">
             {((currentSlide === 15 && actionRound < 5) ||
+              (isSongSlideIndex(currentSlide) && !playedSongSlides.has(currentSlide)) ||
               (currentSlide === 27 && !finaleOpened && pipLockEnabled && !allRequiredPipsFound)) && (
               <button
                 type="button"

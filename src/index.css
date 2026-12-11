@@ -242,20 +242,20 @@
 /* Christmas Magic Spectacle Animations */
 @keyframes sleighFly {
   0% {
-    transform: translateX(-380px) translateY(18px) rotate(-4deg);
+    transform: translateX(-380px) translateY(14px) rotate(-4deg);
     opacity: 0;
   }
   10% {
     opacity: 1;
   }
   50% {
-    transform: translateX(480px) translateY(-14px) rotate(2deg);
+    transform: translateX(480px) translateY(-4px) rotate(2deg);
   }
   90% {
     opacity: 1;
   }
   100% {
-    transform: translateX(1380px) translateY(8px) rotate(-3deg);
+    transform: translateX(1380px) translateY(10px) rotate(-3deg);
     opacity: 0;
   }
 }
